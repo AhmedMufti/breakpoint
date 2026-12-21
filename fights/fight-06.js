@@ -27,11 +27,11 @@
       { at: 2.2, unit: 'r-marks', set: { target: 'role:mage' } }
     ],
     decisions: [
-      { id: 'shield', at: 0.6, unit: 'b-support', label: 'Our healer\'s shield goes on?', default: 0, line: 11, options: [
+      { id: 'shield', at: 0.5, unit: 'b-support', label: 'Our healer\'s shield goes on?', default: 0, line: 11, options: [
         { label: 'Whoever\'s hit first', icon: 'shield', orders: [], code: 'healer.shield(firstHit)' },
-        { label: 'Our Mage', icon: 'shield-mage', orders: [{ at: 0.6, unit: 'b-support', set: { protect: 'b-mage' } }], call: 'SAVE THE SHIELD FOR OUR MAGE', code: 'healer.shield(mage)',
+        { label: 'Our Mage', icon: 'shield-mage', orders: [{ at: 0.5, unit: 'b-support', set: { protect: 'b-mage' } }], call: 'SAVE THE SHIELD FOR OUR MAGE', code: 'healer.shield(mage)',
           why: 'The shield waited for the dive and soaked it. Our mage lived and won the fight.', freeze: 'Shield on our Mage, right on time', freezeUnit: 'b-mage' },
-        { label: 'Our Marksman', icon: 'shield-marksman', orders: [{ at: 0.6, unit: 'b-support', set: { protect: 'b-marks' } }], call: 'SAVE THE SHIELD FOR OUR MARKSMAN', code: 'healer.shield(marksman)',
+        { label: 'Our Marksman', icon: 'shield-marksman', orders: [{ at: 0.5, unit: 'b-support', set: { protect: 'b-marks' } }], call: 'SAVE THE SHIELD FOR OUR MARKSMAN', code: 'healer.shield(marksman)',
           failWhy: 'They dived our mage, not our marksman. The shield sat unused.' }
       ] },
       { id: 'team', at: 1.3, unit: 'blue', label: 'What does the team do?', default: 0, line: 17, options: [

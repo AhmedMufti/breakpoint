@@ -10,7 +10,7 @@
   var C = {
     bg: '#17181b', panel: '#232529', panel2: '#2b2d31', line: '#3a3d42', text: '#eef0f3', muted: '#8d9199',
     blue: '#38b6ff', blueDark: '#0b5c8c', white: '#ffffff', red: '#ff4f5e', redDark: '#7a1c25',
-    amber: '#ffc542', green: '#4fd67a', greenDark: '#1d6b39', heal: '#6dffa0', shield: '#9be7ff', blast: '#ff8a3d'
+    amber: '#ffc542', green: '#4fd67a', greenDark: '#1d6b39', heal: '#6dffa0', shield: '#9be7ff', blast: '#ff8a3d', hold: '#c58bff'
   };
   var MONO = '"JetBrains Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
   var SANS = 'Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, "DejaVu Sans", sans-serif';
@@ -34,13 +34,15 @@
   // a row of tiles, or a column when a row cannot fit anywhere clear.
   // Three layouts, tried in this order: a row of tall tiles, a strip of wide tiles, a column of wide tiles.
   var LAYOUTS = {
-    row: { w: 214, h: 138, gap: 14, pad: 14, q: 52, dir: 'x' },
+    row: { w: 214, h: 150, gap: 14, pad: 14, q: 52, dir: 'x' },
     strip: { w: 300, h: 82, gap: 12, pad: 14, q: 52, dir: 'x' },
+    grid: { w: 300, h: 82, gap: 12, pad: 14, q: 52, dir: 'g' },   // 2 columns: four options in a compact block
     col: { w: 390, h: 92, gap: 12, pad: 14, q: 52, dir: 'y' }
   };
-  var ORDER = ['row', 'strip', 'col'];
+  var ORDER = ['row', 'strip', 'grid', 'col'];
   function panelSize(n, kind) {
     var t = LAYOUTS[kind];
+    if (t.dir === 'g') { var rows = Math.ceil(n / 2); return { w: 2 * t.w + t.gap + 2 * t.pad, h: t.pad + t.q + rows * t.h + (rows - 1) * t.gap + t.pad }; }
     return t.dir === 'y' ? { w: t.w + 2 * t.pad, h: t.pad + t.q + n * t.h + (n - 1) * t.gap + t.pad }
       : { w: n * t.w + (n - 1) * t.gap + 2 * t.pad, h: t.pad + t.q + t.h + t.pad };
   }
@@ -54,10 +56,14 @@
     });
     return out;
   }
+  // The floor labels saying who is who; tiles and tells must not hide them.
+  var LABELS = [{ x0: L.arena.x + 22, y0: L.arena.y + L.arena.h - 70, x1: L.arena.x + 150, y1: L.arena.y + L.arena.h - 12 },
+    { x0: L.arena.x + L.arena.w - 190, y0: L.arena.y + L.arena.h - 70, x1: L.arena.x + L.arena.w - 22, y1: L.arena.y + L.arena.h - 12 }];
   function tilePanel(frame, units, n, idx, important) {
     idx = idx || []; important = important || [];
     var a = L.arena, boxes = unitBoxes(frame, units), cx = 0, cy = 0;
     boxes.push({ k: -1, x0: a.x + 50, y0: a.y + 10, x1: a.x + 256, y1: a.y + 72 });   // the PAUSED chip
+    LABELS.forEach(function (b) { boxes.push({ k: -2, x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }); });   // YOU / ENEMY on the floor
     idx.forEach(function (k) { cx += wx(frame[k].x); cy += wy(frame[k].y); });
     if (idx.length) { cx /= idx.length; cy /= idx.length; } else { cx = a.x + a.w / 2; cy = a.y + a.h / 2; }
     var best = null;
@@ -83,6 +89,7 @@
   function tileRects(n, panel) {
     var out = [], t = LAYOUTS[panel.kind];
     for (var i = 0; i < n; i++) {
+      if (t.dir === 'g') { out.push({ x: panel.x + t.pad + (i % 2) * (t.w + t.gap), y: panel.y + t.pad + t.q + Math.floor(i / 2) * (t.h + t.gap), w: t.w, h: t.h }); continue; }
       out.push(t.dir === 'y' ? { x: panel.x + t.pad, y: panel.y + t.pad + t.q + i * (t.h + t.gap), w: t.w, h: t.h }
         : { x: panel.x + t.pad + i * (t.w + t.gap), y: panel.y + t.pad + t.q, w: t.w, h: t.h });
     }
@@ -237,7 +244,7 @@
   }
 
   function warnSign(ctx, x, y, size, now) {   // a pulsing ⚠ with a dark outline, readable on any floor
-    var k = 1 + 0.12 * Math.sin(now * 8);
+    var k = 1 + 0.06 * Math.sin(now * 8);
     ctx.save(); ctx.translate(x, y); ctx.scale(k, k);
     ctx.font = '900 ' + size + 'px ' + SANS; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineWidth = size * 0.1; ctx.strokeStyle = '#140405'; ctx.strokeText('⚠', 0, 0);
@@ -253,6 +260,46 @@
     text(ctx, s, 0, 1, 30, color, 'center', SANS, '900'); ctx.restore();
   }
 
+  // ---------- declutter: tells and numbers are placed so they never cover a unit ----------
+  // Obstacles: every live unit's disc with its HP bar (screen space).
+  function unitRects(fr, units) {
+    var out = [];
+    fr.forEach(function (u, k) {
+      if (!u.alive) return;
+      var r = units[k].radius * S * 1.25, x = wx(u.x), y = wy(u.y);
+      out.push({ k: k, x0: x - r - 8, y0: y - r - 26, x1: x + r + 8, y1: y + r + 8 });
+    });
+    return out;
+  }
+  function overlap(a, b) {
+    var w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+    return w > 0 && h > 0 ? w * h : 0;
+  }
+  // Place a box of size w x h near an anchor: try the candidate centres in order, keep the first that covers no
+  // unit and no box placed before it, else the one that covers least. Returns the placed rect.
+  function placeBox(cands, w, h, obstacles, placed) {
+    var a = L.arena, best = null;
+    cands.forEach(function (c, i) {
+      var r = { x0: c[0] - w / 2, y0: c[1] - h / 2, x1: c[0] + w / 2, y1: c[1] + h / 2 };
+      var cost = i;
+      obstacles.forEach(function (o) { cost += overlap(r, o) * 50; });
+      placed.forEach(function (o) { cost += overlap(r, o) * 50; });
+      LABELS.forEach(function (o) { cost += overlap(r, o) * 20; });
+      var out = Math.max(0, a.x + 6 - r.x0) + Math.max(0, r.x1 - (a.x + a.w - 6)) + Math.max(0, a.y + 6 - r.y0) + Math.max(0, r.y1 - (a.y + a.h - 6));
+      cost += out * 400;
+      if (!best || cost < best.cost) best = { cost: cost, r: r, cx: c[0], cy: c[1] };
+    });
+    placed.push(best.r);
+    return best;
+  }
+  // Candidate centres around a unit (ring radius ar): straight above first, then higher, the sides, below.
+  function aroundUnit(x, y, ar, w, h) {
+    var up = y - ar - 34 - h / 2;
+    return [[x, up], [x, up - 46], [x - w / 2 - 20, up + 10], [x + w / 2 + 20, up + 10], [x - ar - 24 - w / 2, y], [x + ar + 24 + w / 2, y],
+      [x, y + ar + 22 + h / 2], [x, up - 92], [x - w / 2 - 20, up - 40], [x + w / 2 + 20, up - 40]];
+  }
+  var overlayRects = [];   // what the last fight frame placed (tags, ⚠), so the numbers can keep clear of them
+
   function drawFight(ctx, v) {
     var run = v.run, t = v.t, units = run.units;
     var fr = frameAt(run, t);
@@ -260,14 +307,19 @@
     ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
 
     // telegraphed blasts: a thick pulsing warning ring with a big ⚠, filling up until it lands
+    // a caster with a 'hold' tell (fight 4) draws its blast violet, so it never reads as fight 2's orange trap
+    var holders = (v.fight && v.fight.tells || []).filter(function (tl) { return tl.type === 'hold' || tl.type === 'ready'; })
+      .map(function (tl) { var j = -1; units.forEach(function (u, i) { if (u.id === tl.unit) j = i; }); return j; });
     run.events.forEach(function (e) {
       if (e.type === 'blast-warn' && t >= e.t && t < e.landT) {
-        var p = (t - e.t) / (e.landT - e.t);
+        var p = (t - e.t) / (e.landT - e.t), held = holders.indexOf(e.from) >= 0, rgb = held ? '197,139,255' : '255,138,61';
         ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(255,138,61,' + (0.14 + 0.2 * p + 0.08 * pulse) + ')'; ctx.fill();
-        ctx.lineWidth = 8 + 5 * pulse; ctx.strokeStyle = C.blast; ctx.setLineDash([22, 14]); ctx.stroke(); ctx.setLineDash([]);
-        ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S * p, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,138,61,0.35)'; ctx.fill();
-        warns.push([wx(e.x), wy(e.y)]);
+        ctx.fillStyle = 'rgba(' + rgb + ',' + (0.14 + 0.2 * p + 0.08 * pulse) + ')'; ctx.fill();
+        ctx.lineWidth = 8 + 5 * pulse; ctx.strokeStyle = held ? C.hold : C.blast; ctx.setLineDash(held ? [6, 10] : [22, 14]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S * p, 0, Math.PI * 2); ctx.fillStyle = 'rgba(' + rgb + ',0.35)'; ctx.fill();
+        var R0 = e.r * S, cx0 = wx(e.x), cy0 = wy(e.y);
+        warns.push({ x: cx0, y: cy0, cands: [[cx0, cy0], [cx0, cy0 - R0 * 0.55], [cx0 - R0 * 0.55, cy0], [cx0 + R0 * 0.55, cy0], [cx0, cy0 + R0 * 0.55],
+          [cx0, cy0 - R0 - 50], [cx0 - R0 - 40, cy0], [cx0 + R0 + 40, cy0], [cx0, cy0 + R0 + 50]] });
       }
       if (e.type === 'blast' && t >= e.t && t < e.t + 0.4) {
         var q = (t - e.t) / 0.4;
@@ -305,20 +357,24 @@
       ctx.strokeStyle = 'rgba(255,79,94,' + (0.65 + 0.35 * pulse) + ')'; ctx.lineWidth = 10 + 4 * pulse; ctx.setLineDash([26, 16]);
       ctx.beginPath(); ctx.moveTo(wx(s0.x), wy(s0.y)); ctx.lineTo(wx(s1.x), wy(s1.y)); ctx.stroke(); ctx.setLineDash([]);
       // the ⚠ sits just past the victim, on the far side from the attacker
-      var dx = s1.x - s0.x, dy = s1.y - s0.y, dl = Math.sqrt(dx * dx + dy * dy) || 1;
-      warns.push([wx(s1.x) + dx / dl * 110, wy(s1.y) + dy / dl * 110]);
+      var dx = s1.x - s0.x, dy = s1.y - s0.y, dl = Math.sqrt(dx * dx + dy * dy) || 1, vx = wx(s1.x), vy = wy(s1.y);
+      var ar = units[s0.target].radius * S * 1.25;
+      warns.push({ x: vx, y: vy, unit: s0.target, cands: [[vx + dx / dl * 110, vy + dy / dl * 110]].concat(aroundUnit(vx, vy, ar, 100, 100)) });
     });
 
     // ready: an enemy caster holding a big blast (until its first cast); alone: our unit far from every ally;
     // shield: where our healer's one shield went, then NO SHIELD over the healer for the rest of the fight
     function otherTell(tl, k) {
       var u = fr[k], info = units[k], r = info.radius * S * 1.25, x = wx(u.x), y = wy(u.y);
-      if (tl.type === 'ready') {
-        var cast = run.events.filter(function (e) { return e.type === 'blast-warn' && e.from === k; })[0];
-        if (!u.alive || (cast && t >= cast.t)) return;
-        ctx.beginPath(); ctx.arc(x, y, r + 22 + 10 * pulse, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255,138,61,' + (0.6 + 0.4 * pulse) + ')'; ctx.lineWidth = 8; ctx.stroke();
-        tags.push(['BLAST READY', x, y - r - 58, C.blast]);
+      if (tl.type === 'ready' || tl.type === 'hold') {
+        // held until its first blast lands: a violet hexagon (not fight 2's orange circle) and a HOLDING tag
+        var landed = run.events.filter(function (e) { return e.type === 'blast' && e.from === k; })[0];
+        if (!u.alive || (landed && t >= landed.t)) return;
+        var hr = r + 20 + 6 * pulse, rot = v.now * 0.8;
+        ctx.beginPath();
+        for (var hk = 0; hk <= 6; hk++) { var ha = rot + hk * Math.PI / 3; ctx.lineTo(x + Math.cos(ha) * hr, y + Math.sin(ha) * hr); }
+        ctx.strokeStyle = 'rgba(197,139,255,' + (0.7 + 0.3 * pulse) + ')'; ctx.lineWidth = 8; ctx.stroke();
+        tags.push(['HOLDING BLAST', k, C.hold]);
       } else if (tl.type === 'alone') {
         if (!u.alive) return;
         var near = Infinity;
@@ -326,13 +382,13 @@
         if (near < 260) return;
         ctx.beginPath(); ctx.arc(x, y, r + 24 + 8 * pulse, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(255,79,94,' + (0.6 + 0.4 * pulse) + ')'; ctx.lineWidth = 7; ctx.setLineDash([18, 12]); ctx.stroke(); ctx.setLineDash([]);
-        tags.push(['ALONE', x, y - r - 58, '#ff6b78']);
+        tags.push(['ALONE', k, '#ff6b78']);
       } else if (tl.type === 'shield') {
         var sh = run.events.filter(function (e) { return e.type === 'shield' && e.from === k && t >= e.t; })[0];
         if (!sh) return;
         var on = fr[sh.to];
-        if (t < sh.t + 1.8 && on.alive) tags.push(['SHIELD → OUR ' + ROLE_TAG[units[sh.to].role], wx(on.x), wy(on.y) - units[sh.to].radius * S * 1.25 - 58, C.shield]);
-        else if (u.alive) tags.push(['NO SHIELD', x, y - r - 58, '#9aa3ad']);
+        if (t < sh.t + 1.8 && on.alive) tags.push(['SHIELD → OUR ' + ROLE_TAG[units[sh.to].role], sh.to, C.shield]);
+        else if (u.alive) tags.push(['NO SHIELD', k, '#9aa3ad']);
       }
     }
 
@@ -369,8 +425,22 @@
       ctx.fillStyle = frac > 0.5 ? (info.team === 'blue' ? C.blue : C.red) : (frac > 0.25 ? C.amber : '#ff3b3b');
       ctx.fillRect(x - bw / 2 + 2, y - r - 20, (bw - 4) * frac, 8);
     });
-    warns.forEach(function (w) { warnSign(ctx, w[0], w[1], 120, v.now); });   // tells sit above the units
-    tags.forEach(function (g) { tag(ctx, g[0], Math.max(a.x + 120, Math.min(a.x + a.w - 120, g[1])), Math.max(a.y + 30, g[2]), g[3], v.now); });
+    // tells: placed clear of every unit (and of each other); a tag keeps a short stem to its own unit
+    var obstacles = unitRects(fr, units), placed = [];
+    tags.forEach(function (g) {
+      var k2 = g[1], u2 = fr[k2], ar = units[k2].radius * S * 1.25, ux = wx(u2.x), uy = wy(u2.y);
+      ctx.font = '900 30px ' + SANS; var w = ctx.measureText(g[0]).width + 36, h = 50;
+      var spot = placeBox(aroundUnit(ux, uy, ar, w, h), w, h, obstacles, placed);
+      var sx = Math.max(spot.r.x0 + 20, Math.min(spot.r.x1 - 20, ux)), sy = spot.cy < uy ? spot.r.y1 - 4 : spot.r.y0 + 4;
+      var dx = sx - ux, dy = sy - uy, dl = Math.sqrt(dx * dx + dy * dy) || 1;
+      ctx.strokeStyle = g[2]; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ux + dx / dl * (ar + 4), uy + dy / dl * (ar + 4)); ctx.stroke();
+      tag(ctx, g[0], spot.cx, spot.cy, g[2], v.now);
+    });
+    warns.forEach(function (wn) {
+      var spot = placeBox(wn.cands, 96, 92, obstacles, placed);
+      warnSign(ctx, spot.cx, spot.cy, 96, v.now);
+    });
+    overlayRects = placed;
     ctx.restore();
   }
 
@@ -384,15 +454,22 @@
     // damage first, heals on top (a busy healer is the clue in fight 1)
     var list = eventsBetween(run, t - 0.85, t).filter(function (e) { return e.type === 'heal' || ((e.type === 'hit' || e.type === 'blast-hit') && e.amt >= 200); });
     list.sort(function (p, q) { return (p.type === 'heal') - (q.type === 'heal'); });
+    // each number takes the first spot (rising, then sideways) that covers no unit, tag, ⚠ or earlier number
+    var obstacles = unitRects(fr, units).filter(function (o) { return fr[o.k].alive; }), placed = overlayRects.slice();
     list.forEach(function (e) {
       var heal = e.type === 'heal';
       var age = (t - e.t) / 0.85, d = fr[e.to], big = e.amt >= 150;
-      var size = big ? 64 : 46, side = heal ? 72 : -72, hx = wx(d.x) + side, hy = wy(d.y) - 64 - age * 50;
+      var size = big ? 64 : 46, side = heal ? 72 : -72, hx = wx(d.x) + side, hy = Math.max(a.y + size * 0.6, wy(d.y) - 64 - age * 50);
       var col = heal ? C.heal : (units[e.to].team === 'blue' ? '#ff6b78' : C.white);
-      ctx.globalAlpha = Math.min(1, (1 - age) * 1.6);
-      ctx.font = '900 ' + size + 'px ' + SANS; ctx.lineWidth = size * 0.2; ctx.strokeStyle = '#08090b';
       var s = (heal ? '+' : '-') + e.amt;
-      ctx.strokeText(s, hx, hy); ctx.fillStyle = col; ctx.fillText(s, hx, hy);
+      ctx.font = '900 ' + size + 'px ' + SANS; var w = ctx.measureText(s).width + 8, h = size * 0.82;
+      var cands = [];
+      [0, -1, 1, -2, 2, -3].forEach(function (n) { cands.push([hx, hy + n * (h + 4)]); });
+      cands.push([hx + side * 1.4, hy], [hx - side * 2.4, hy], [hx + side * 1.4, hy - h - 4], [hx - side * 2.4, hy - h - 4]);
+      var spot = placeBox(cands, w, h, obstacles, placed);
+      ctx.globalAlpha = Math.min(1, (1 - age) * 1.6);
+      ctx.lineWidth = size * 0.2; ctx.strokeStyle = '#08090b';
+      ctx.strokeText(s, spot.cx, spot.cy); ctx.fillStyle = col; ctx.fillText(s, spot.cx, spot.cy);
     });
     ctx.restore();
   }
@@ -495,17 +572,24 @@
   }
 
   // ---------- option tiles ----------
+  function arrow(ctx, x0, y0, x1, y1, col) {   // a short arrow with a filled head at (x1, y1)
+    var dx = x1 - x0, dy = y1 - y0, d = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / d, uy = dy / d, hl = Math.min(16, d * 0.6);
+    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - ux * hl * 0.6, y1 - uy * hl * 0.6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - ux * hl - uy * hl * 0.6, y1 - uy * hl + ux * hl * 0.6);
+    ctx.lineTo(x1 - ux * hl + uy * hl * 0.6, y1 - uy * hl - ux * hl * 0.6); ctx.closePath(); ctx.fill();
+  }
   function icon(ctx, name, x, y, s) {
     ctx.save(); ctx.translate(x, y); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    function cross(cx, cy, r) {
-      ctx.strokeStyle = C.amber; ctx.lineWidth = 6;
+    function cross(cx, cy, r) {   // ticks stay inside r + 6, so the icon never spills past its tile
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 5;
       ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx - r - 12, cy); ctx.lineTo(cx - r + 12, cy); ctx.moveTo(cx + r - 12, cy); ctx.lineTo(cx + r + 12, cy);
-      ctx.moveTo(cx, cy - r - 12); ctx.lineTo(cx, cy - r + 12); ctx.moveTo(cx, cy + r - 12); ctx.lineTo(cx, cy + r + 12); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - r - 6, cy); ctx.lineTo(cx - r + 10, cy); ctx.moveTo(cx + r - 10, cy); ctx.lineTo(cx + r + 6, cy);
+      ctx.moveTo(cx, cy - r - 6); ctx.lineTo(cx, cy - r + 10); ctx.moveTo(cx, cy + r - 10); ctx.lineTo(cx, cy + r + 6); ctx.stroke();
     }
     if (name.indexOf('focus-') === 0) {
-      unitDisc(ctx, 'red', name.slice(6) === 'support' ? 'support' : name.slice(6), 0, 0, s * 0.42, 1, false);
-      cross(0, 0, s * 0.6);
+      unitDisc(ctx, 'red', name.slice(6) === 'support' ? 'support' : name.slice(6), 0, 0, s * 0.38, 1, false);
+      cross(0, 0, s * 0.5);
     } else if (name === 'nearest') {
       unitDisc(ctx, 'red', 'tank', s * 0.25, 0, s * 0.32, 1, false);
       ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(-s * 0.6, 0, s * 0.2, 0, Math.PI * 2); ctx.fill();
@@ -528,16 +612,23 @@
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -s * 0.38); ctx.moveTo(0, 0); ctx.lineTo(s * 0.28, s * 0.12); ctx.stroke();
     } else if (name === 'fight') {
       glyph(ctx, 'fighter', 0, 0, s * 0.75, C.text);
-    } else if (name === 'group') {   // three of ours pulled in around the tank
-      glyph(ctx, 'tank', 0, 0, s * 0.55, C.text);
-      [[-0.6, -0.45], [0.6, -0.45], [0, 0.65]].forEach(function (p) {
-        ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(p[0] * s, p[1] * s, s * 0.16, 0, Math.PI * 2); ctx.fill();
+    } else if (name === 'group') {   // three of ours, each with an arrow pulling in to the tank in the middle
+      glyph(ctx, 'tank', 0, s * 0.2, s * 0.5, C.text);
+      [[-0.85, -0.45], [0.85, -0.45], [0, -0.8]].forEach(function (p) {   // all above the tank: clear of the label
+        var px = p[0] * s, py = p[1] * s;
+        ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(px, py, s * 0.15, 0, Math.PI * 2); ctx.fill();
+        var ty = s * 0.2; arrow(ctx, px * 0.72, ty + (py - ty) * 0.72, px * 0.38, ty + (py - ty) * 0.38, C.green);
+      });
+    } else if (name === 'team-back') {   // three of ours, each with an arrow pointing back (left, toward our side)
+      [-0.55, 0, 0.55].forEach(function (q) {
+        ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(s * 0.55, q * s, s * 0.15, 0, Math.PI * 2); ctx.fill();
+        arrow(ctx, s * 0.32, q * s, -s * 0.7, q * s, C.text);
       });
     } else if (name === 'bait') {    // our tank walks under a blast circle alone
       ctx.strokeStyle = C.blast; ctx.lineWidth = 6; ctx.setLineDash([10, 7]);
       ctx.beginPath(); ctx.arc(s * 0.1, -s * 0.05, s * 0.62, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
       unitDisc(ctx, 'blue', 'tank', s * 0.1, -s * 0.05, s * 0.3, 1, false);
-      ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(-s * 0.85, s * 0.5, s * 0.13, 0, Math.PI * 2); ctx.arc(-s * 0.55, s * 0.72, s * 0.13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(-s * 0.98, -s * 0.2, s * 0.13, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(-s * 0.98, s * 0.18, s * 0.13, 0, Math.PI * 2); ctx.fill();
     } else if (name.indexOf('shield') === 0) {   // shield, shield-mage, shield-marksman
       var who = name.slice(7) || 'tank';
       unitDisc(ctx, 'blue', who, 0, 0, s * 0.36, 1, false);
@@ -545,7 +636,7 @@
       if (!name.slice(7)) { text(ctx, '?', s * 0.55, -s * 0.5, s * 0.5, C.shield, 'center', SANS, '900'); }
     } else if (name === 'guard') {
       unitDisc(ctx, 'blue', 'marksman', s * 0.25, s * 0.1, s * 0.3, 1, false);
-      glyph(ctx, 'tank', -s * 0.3, -s * 0.05, s * 0.9, C.shield);
+      glyph(ctx, 'tank', -s * 0.25, -s * 0.05, s * 0.72, C.shield);
     }
     ctx.restore();
   }
@@ -570,8 +661,12 @@
       ctx.lineWidth = chosen ? 7 : 4; ctx.strokeStyle = chosen ? C.green : (isDefault ? '#9aa0a8' : (tried ? C.red : C.amber));
       if (isDefault) ctx.setLineDash([12, 9]);
       ctx.stroke(); ctx.setLineDash([]);
-      if (wide) { icon(ctx, o.icon, r.x + 56, r.y + r.h / 2, 64); text(ctx, o.label, r.x + 112, r.y + r.h / 2 + 2, 36, C.text, 'left', SANS, '800'); }
-      else { icon(ctx, o.icon, r.x + r.w / 2, r.y + 58, 70); text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 26, 34, C.text, 'center', SANS, '800'); }
+      // labels shrink to fit their tile (never under the icon, never past the edge); the CURRENT chip keeps its corner
+      var room = wide ? r.w - 112 - (isDefault ? 104 : 16) : r.w - 20, ls = wide ? 36 : 32;
+      ctx.font = '800 ' + ls + 'px ' + SANS;
+      while (ls > 18 && ctx.measureText(o.label).width > room) { ls -= 2; ctx.font = '800 ' + ls + 'px ' + SANS; }
+      if (wide) { icon(ctx, o.icon, r.x + 56, r.y + r.h / 2, 64); text(ctx, o.label, r.x + 112, r.y + r.h / 2 + (isDefault ? 8 : 2), ls, C.text, 'left', SANS, '800'); }
+      else { icon(ctx, o.icon, r.x + r.w / 2, r.y + 60, 60); text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 22, ls, C.text, 'center', SANS, '800'); }
       ctx.restore();
       if (isDefault) { // the call the team made: labelled, not greyed out (top-right on wide tiles)
         var tgx = wide ? r.x + r.w - 100 : r.x + 8;
@@ -647,7 +742,7 @@
     drawArenaFloor(ctx, v);
     if (v.run) drawFight(ctx, v);
     drawNumbers(ctx, v);
-    drawWatches(ctx, v);
+    if (v.screen !== 'title') drawWatches(ctx, v);   // the title panel sits here in attract mode
     drawTimeline(ctx, v);
     drawTiles(ctx, v);
     drawOverlays(ctx, v);

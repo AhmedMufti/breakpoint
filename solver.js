@@ -43,7 +43,7 @@
   // A losing edit (and the default) must lose clearly: red keeps 2+ alive AND 15%+ HP.
   var LIMITS = { minWins: 1, maxWins: 3, minWinAlive: 3, minWinHp: 0.30, minLossRedAlive: 2, minLossRedHp: 0.15,
     // the loss a player watches before the pause: short for the intro tier so the booth queue keeps moving
-    maxCrashT: { 1: 6.0, 2: 7.5, 3: 7.5 }, maxCodeLen: 34 };
+    maxCrashT: { 1: 6.0, 2: 7.5, 3: 7.5 }, maxCodeLen: 34, minGap: 0.6 };
 
   // The fix as a code diff: the decision's line, the default option's code (removed) and the picked option's (added).
   function diffOf(fight, d, oi) {
@@ -64,6 +64,7 @@
     var edits = [], problems = [];
     (fight.decisions || []).forEach(function (d, di) {
       if (di > 0 && d.at <= fight.decisions[di - 1].at) problems.push('decision ' + d.id + ' is out of time order');
+      else if (di > 0 && d.at - fight.decisions[di - 1].at < LIMITS.minGap) problems.push('decision ' + d.id + ' is under ' + LIMITS.minGap + 's after the one before (the ◆ would overlap)');
       if (!(d.line > 0)) problems.push('decision ' + d.id + ' has no code line number');
       var codes = {};
       d.options.forEach(function (o) {

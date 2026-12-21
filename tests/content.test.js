@@ -16,9 +16,9 @@ test('six fights, two per tier, each with its own kind of fix', () => {
   // the fix of each fight, by what it changes (target / timing / peel / bait / regroup / save)
   assert.deepStrictEqual(winKeys(byId('fight-01')), ['focus:2']);
   assert.deepStrictEqual(winKeys(byId('fight-02')), ['go:1']);
-  assert.deepStrictEqual(winKeys(byId('fight-03')), ['tank:2']);
+  assert.deepStrictEqual(winKeys(byId('fight-03')), ['tank:2', 'tank:3']);
   assert.deepStrictEqual(winKeys(byId('fight-04')), ['first:2']);
-  assert.deepStrictEqual(winKeys(byId('fight-05')), ['fighter:1', 'spot:2']);
+  assert.deepStrictEqual(winKeys(byId('fight-05')), ['spot:2']);
   assert.deepStrictEqual(winKeys(byId('fight-06')), ['mage:1', 'shield:1']);
   assert.strictEqual(new Set(fights.map(f => f.name)).size, 6);
 });
@@ -26,7 +26,8 @@ test('six fights, two per tier, each with its own kind of fix', () => {
 test('the bait: waiting does not dodge the blast, sending the tank first does', () => {
   const f = byId('fight-04');
   const blueHits = r => r.events.filter(e => e.type === 'blast-hit' && r.units[e.to].team === 'blue' && e.from === 8).length;
-  assert.strictEqual(blueHits(sim.run(f, {})), 5, 'walking in together: all five hit');
+  assert.ok(blueHits(sim.run(f, {})) >= 4, 'walking in together: 4+ of us hit');
+  assert.ok(!f.units.find(u => u.id === 'b-mage').blastR, 'our mage has no blast here (no second blast circle)');
   assert.ok(blueHits(sim.run(f, { first: 1 })) >= 4, 'waiting 2s: still hit');
   assert.strictEqual(blueHits(sim.run(f, { first: 2 })), 1, 'tank first: only the tank');
 });
@@ -42,16 +43,18 @@ test('the save: by default the shield goes on our tank; saved, it lands on our m
   assert.ok(base.units.find(u => u.id === 'b-mage').deathT > 0 && saved.units.find(u => u.id === 'b-mage').deathT < 0);
 });
 
-test('the straggler: our fighter dies alone by default; grouping saves it, falling back drags their fighter into us', () => {
+test('the straggler: our fighter dies alone by default; grouping up wins as five; a late team call does not', () => {
   const f = byId('fight-05'), dies = (e, id) => sim.run(f, e).units.find(u => u.id === id).deathT;
-  assert.ok(dies({}, 'b-fighter') > 0 && dies({}, 'b-fighter') < 2, 'swarmed early');
-  assert.ok(dies({ spot: 2 }, 'b-fighter') > 3, 'grouped: our fighter lasts');
-  assert.ok(dies({ fighter: 1 }, 'r-fighter') < dies({}, 'r-fighter') - 2, 'fall back: their chasing fighter dies 2s+ sooner');
+  assert.ok(dies({}, 'b-fighter') > 0 && dies({}, 'b-fighter') < 1.5, 'swarmed early');
+  assert.ok(dies({ spot: 2 }, 'b-fighter') > dies({}, 'b-fighter') + 0.5, 'grouped: our fighter lasts longer');
+  const grouped = sim.run(f, { spot: 2 });
+  assert.strictEqual(grouped.winner, 'blue'); assert.ok(grouped.margin.blueAlive >= 4);
+  for (const o of [1, 2]) assert.strictEqual(sim.run(f, { team: o }).winner, 'red', 'late team option ' + o + ' still loses');
 });
 
 test('every win has a freeze moment and caption; new fights carry readable tells', () => {
   for (const f of fights) for (const w of solver.solve(f).wins) assert.ok(w.freeze && w.freeze.caption && w.freeze.t > w.at, f.id + ' ' + w.label);
-  assert.deepStrictEqual(byId('fight-04').tells.map(t => t.type), ['ready']);
+  assert.deepStrictEqual(byId('fight-04').tells.map(t => t.type), ['hold']);
   assert.deepStrictEqual(byId('fight-05').tells.map(t => t.type), ['alone']);
   assert.deepStrictEqual(byId('fight-06').tells.map(t => t.type), ['aim', 'shield']);
 });
@@ -62,8 +65,8 @@ test('gates: a spot that fixes 3 fights, a missing tier and too few two-fix figh
   set[4].tier = 2;   // tier 1 left with one fight
   let g = solver.gates(set);
   assert.ok(g.problems.some(p => /tier 1 has 1 fight/.test(p)), g.problems.join('\n'));
-  const one = fights.map(clone); one[4].decisions[1].options[1].orders = [];   // straggler: fall back now does nothing
-  one[4].decisions[1].options[1].failWhy = 'x';
+  const one = fights.map(clone); one[5].decisions[2].options[1].orders = [];   // the save: mage back off now does nothing
+  one[5].decisions[2].options[1].failWhy = 'x';
   g = solver.gates(one);
   assert.ok(g.problems.some(p => /exactly 2 fixes/.test(p)), g.problems.join('\n'));
   const extra = clone(fights[3]); extra.id = 'fight-04b';
@@ -133,7 +136,7 @@ test('operator sees both boards: Show boards opens TODAY and ALL-TIME side by si
   assert.strictEqual(op.fights.length, 6);
   assert.ok(op.today && op.today.indexOf(' + ') > 0, 'today\'s draw is shown: ' + op.today);
   const two = op.fights.filter(f => f.wins.length === 2);
-  assert.strictEqual(two.map(f => f.id).join(), 'fight-05,fight-06', 'coach can pick between two fixes');
+  assert.strictEqual(two.map(f => f.id).join(), 'fight-03,fight-06', 'coach can pick between two fixes');
   const btns = S.opButtons(op);
   for (const x of btns) assert.ok(x.y + x.h <= 1080 && x.x + x.w <= 1920, 'on screen: ' + x.id);
   const show = btns.find(x => x.id === 'boards'); g.pointerDown({ x: show.x + 5, y: show.y + 5 });

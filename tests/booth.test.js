@@ -51,7 +51,7 @@ test('operator settings: PIN, fights per session, coach pick (default = first fi
   assert.strictEqual(b.coachPick('fight-01', wins), null);
 });
 
-test('in the page: operator panel (Shift+O + PIN) sets 1 fight per session; card shows the coach badge and booth stat; initials reach the board', () => {
+test('in the page: operator panel (Shift+O + PIN) sets 1 fight per session; card shows the diff and booth stat (no coach badge on a one-fix fight); initials reach the board', () => {
   const h = load(); const g = h.game, S = h.BP.screens;
   const tapBtn = id => { const btn = S.opButtons(g.view().op).find(x => x.id === id); assert.ok(btn, 'button ' + id); g.pointerDown({ x: btn.x + 5, y: btn.y + 5 }); };
   g.key('O', true);
@@ -70,7 +70,8 @@ test('in the page: operator panel (Shift+O + PIN) sets 1 fight per session; card
   g.tapBreakpoint(w.decisionIndex); g.tapTile(w.option); g.tapRun();
   for (let i = 0; i < 3000 && g.state !== 'passed'; i++) h.step(16);
   const card = g.view().card;
-  assert.ok(card.coach && card.coach.matched, 'matched the coach\'s call');
+  assert.strictEqual(card.coach, null, 'tier-1 fights have one fix: no coach badge to match');
+  assert.ok(card.diff && card.diff.after, 'the card carries the fix as a code diff');
   assert.deepStrictEqual([card.before, card.runs, card.stat.plays, card.stat.pct], [0, 1, 1, 100]);
   assert.ok(card.now >= 3);
   for (let i = 0; i < 1000 && g.state !== 'results'; i++) h.step(16);

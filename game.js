@@ -9,6 +9,9 @@
 
   var T = { crash: 1.9, call: 1.15, passed: 5.6, passedSkip: 1.4, failed: 2.8, failedSkip: 0.8, rewind: 0.6,
     freeze: 0.6, idleReset: 60, resultsReset: 40 };
+  // Soft timer, so the booth queue keeps moving: after 30 s paused on one fight the fix's ◆ glows;
+  // after 45 s its tiles open by themselves with the right option ringed.
+  var SOFT = { hint: 30, reveal: 45 };
   var MASH_TAPS = 8;   // taps without a Run before the next breakpoint lights up as a hint
   var REPLAY_SPEED = 2, SLOWMO_SPEED = 0.35, SLOWMO_BEFORE = 0.3, SLOWMO_AFTER = 1.6;
   var ROLE_NAME = { tank: 'Tank', fighter: 'Fighter', marksman: 'Marksman', mage: 'Mage', support: 'Healer' };
@@ -77,7 +80,7 @@
       var fight = g.session.fights[i];
       var base = sim.run(fight, {}), sol = solveOnce(fight);
       g.fc = { fight: fight, base: base, sol: sol, edit: null, tried: {}, cur: null, t: 0,
-        failedRuns: 0, runs: 0, tapped: false, rewindFrom: 0, lastEdit: null, lastFailed: -1, taps: 0, mashHint: false,
+        failedRuns: 0, runs: 0, tapped: false, pauseT: 0, revealed: false, rewindFrom: 0, lastEdit: null, lastFailed: -1, taps: 0, mashHint: false,
         moment: null, momentDone: false, freezeT: 0, card: null, coachKey: booth ? booth.coachPick(fight.id, sol.wins) : null };
       g.session.index = i;
       g.tilesFor = -1; g.botPointer = null;
@@ -98,7 +101,7 @@
     // Where the guidance points: the hinted fix once hints are on; else the breakpoint that just failed while it
     // still has untried options; else the next breakpoint with untried changes.
     function hintDecision(fc) {
-      return (fc.failedRuns >= 2 || fc.mashHint) && fc.sol.wins.length ? fc.sol.wins[0].decisionIndex : -1;
+      return (fc.failedRuns >= 2 || fc.mashHint || fc.pauseT >= SOFT.hint) && fc.sol.wins.length ? fc.sol.wins[0].decisionIndex : -1;
     }
     function guideDecision(fc) {
       var h = hintDecision(fc); if (h >= 0) return h;
@@ -153,14 +156,15 @@
 
     function passed() {
       var fc = g.fc, d = fc.fight.decisions[fc.edit.decisionIndex], o = d.options[fc.edit.option], key = editKey(fc.edit);
-      var stat = booth ? booth.recordFight(fc.fight.id, fc.runs, key) : null;
+      var stat = booth ? booth.recordFight(fc.fight.id, fc.runs, key, g.session.day) : null;
       var coach = null;
-      if (fc.coachKey) {
+      if (fc.coachKey && fc.sol.wins.length >= 2) {   // one fix only: there is no call to match, so no badge
         var parts = fc.coachKey.split(':'), cd = fc.fight.decisions.filter(function (x) { return x.id === parts[0]; })[0];
         var co = cd && cd.options[+parts[1]];
         if (co) coach = { call: callText(cd, co), matched: fc.coachKey === key };
       }
       fc.card = { before: fc.base.margin.blueAlive, now: fc.cur.margin.blueAlive, why: o.why || null,
+        diff: solver.diffOf(fc.fight, d, fc.edit.option),
         runs: fc.runs, stat: stat && stat.plays ? stat : null, coach: coach };
       setState('passed'); sfx('cheer');
     }
@@ -171,6 +175,7 @@
       g.session.fixed++;
       if (g.session.index + 1 < g.session.fights.length) { startFight(g.session.index + 1); return; }
       if (demo) { startSession(); return; }
+      if (booth) booth.recordSession(g.session.day);
       var s = g.session, rank = booth ? booth.rankFor(s.runs, s.time, s.fights.length, s.day) : 0;
       g.entry = rank ? { letters: [0, 0, 0], slot: 0, rank: rank } : null;
       setState('results');
@@ -227,6 +232,11 @@
       } else if (g.state === 'crash') {
         if (g.stateT >= T.crash) enterDebug();
       } else if (g.state === 'debug') {
+        fc.pauseT += dt;
+        if (fc.pauseT >= SOFT.reveal && !fc.revealed && fc.sol.wins.length && !demo) {   // show the answer, do not run it
+          fc.revealed = true; var w = fc.sol.wins[0];
+          if (!(fc.edit && fc.edit.decision === w.decision && fc.edit.option === w.option)) openTiles(w.decisionIndex);
+        }
         if (g.idle > T.idleReset) reset();
       } else if (g.state === 'call') {
         if (g.stateT >= T.call) setState('replay');
@@ -385,6 +395,18 @@
       g.attract = null; g.bot = null; setState('title');
     }
 
+    // Today's booth totals for the leaderboard's empty space: players, first-run fix share, the fix found most.
+    function dayStatsView(day) {
+      if (!booth) return null;
+      var st = booth.dayStats(day), call = null;
+      if (st.top) {
+        var f = allFights.filter(function (x) { return x.id === st.top.fight; })[0], parts = st.top.key.split(':');
+        var d = f && f.decisions.filter(function (x) { return x.id === parts[0]; })[0], o = d && d.options[+parts[1]];
+        if (o) call = callText(d, o);
+      }
+      return { players: st.players, fights: st.fights, firstRunPct: st.firstRunPct, topCall: call };
+    }
+
     // Build the plain view object the renderer draws.
     function playView() {
       var v = { now: g.now, screen: g.screen };
@@ -412,7 +434,7 @@
       }
       if (g.state === 'call') {
         var ce = fc.lastEdit, cd = d[ce.decisionIndex];
-        v.call = { text: callText(cd, cd.options[ce.option]), k: g.stateT, dur: T.call };
+        v.call = { text: callText(cd, cd.options[ce.option]), k: g.stateT, dur: T.call, diff: solver.diffOf(fc.fight, cd, ce.option) };
       }
       if (g.state === 'replay' && fc.freezeT > 0 && fc.moment) v.freeze = { caption: fc.moment.caption, unit: fc.moment.unit, area: fc.moment.area, k: T.freeze - fc.freezeT };
       if (debugging) {
@@ -424,7 +446,7 @@
           var tried = [];
           dd.options.forEach(function (o, oi) { if (fc.tried[dd.id + ':' + oi]) tried.push(oi); });
           var hintOpt = -1;
-          if (fc.failedRuns >= 4) fc.sol.wins.forEach(function (w) { if (w.decisionIndex === g.tilesFor && hintOpt < 0) hintOpt = w.option; });
+          if (fc.failedRuns >= 4 || fc.revealed) fc.sol.wins.forEach(function (w) { if (w.decisionIndex === g.tilesFor && hintOpt < 0) hintOpt = w.option; });
           v.tiles = { panel: g.tilesPanel, question: dd.label, options: dd.options, defaultIndex: dd.default || 0, tried: tried, hint: hintOpt,
             chosen: fc.edit && fc.edit.decision === dd.id ? fc.edit.option : (dd.default || 0) };
           v.highlight = highlightFor(fc, dd);
@@ -434,6 +456,7 @@
         else if (fc.edit && g.tilesFor < 0) v.pointer = { x: R.L.run.x + R.L.run.w / 2, y: R.L.run.y + 20 };
         if (g.tilesFor < 0) {
           if (fc.edit) v.instruction = { text: 'Now press RUN  ▶', tone: 'go' };
+          else if (fc.revealed) v.instruction = { text: 'Here is a fix: tap the glowing ◆ and its ringed option', tone: 'hint' };
           else if (hint >= 0) v.instruction = { text: 'Hint: try the glowing ◆', tone: 'hint' };
           else if (fc.failedRuns) v.instruction = { text: guide === fc.lastFailed ? 'Not that one. Try another option on this ◆' : 'Not that one. Tap another ◆', tone: 'retry' };
           else v.instruction = { text: 'Tap a ◆ to change a call, then RUN', tone: 'start' };
@@ -457,6 +480,7 @@
         v = g.attract ? g.attract.view() : { now: g.now };
         v.now = g.now; v.screen = 'title'; v.attract = !!g.attract;
         v.top = booth ? booth.board(sessionLength(), today()).slice(0, 5) : [];
+        if (v.top.length < 5) v.dayStats = dayStatsView(today());
       } else if (g.state === 'results' || g.state === 'board') {
         var s = g.session;
         v = { now: g.now, screen: g.screen };
@@ -466,7 +490,7 @@
           var bf = g.boardFor || { fights: sessionLength(), day: today() };
           v.results = v.results || {};
           v.board = { today: booth ? booth.board(bf.fights, bf.day) : [], all: booth ? booth.board(bf.fights) : [], list: booth ? booth.board(bf.fights, bf.day) : [],
-            day: bf.day, fights: bf.fights, highlight: g.lastScore ? g.lastScore.id : -1, rank: g.lastScore ? g.lastScore.rank : 0 };
+            day: bf.day, fights: bf.fights, stats: dayStatsView(bf.day), highlight: g.lastScore ? g.lastScore.id : -1, rank: g.lastScore ? g.lastScore.rank : 0 };
         }
       } else v = playView();
       if (g.op) v.op = opData();
@@ -475,7 +499,7 @@
 
     g.update = update; g.view = view; g.pointerDown = pointerDown; g.pointerMove = pointerMove; g.pointerUp = pointerUp;
     g.reset = reset; g.startSession = startSession; g.run = run; g.chooseOption = chooseOption; g.rewind = rewind;
-    g.key = key; g.openOperator = openOperator; g.T = T;
+    g.key = key; g.openOperator = openOperator; g.T = T; g.SOFT = SOFT;
     g.tapBreakpoint = function (i) { var p = R.diamondPos(g.fc.fight.decisions[i]); pointerDown(p); };
     g.tapTile = function (i) { var r = R.tileRects(g.fc.fight.decisions[g.tilesFor].options.length, g.tilesPanel)[i]; pointerDown({ x: r.x + r.w / 2, y: r.y + r.h / 2 }); };
     g.tapRun = function () { pointerDown({ x: R.L.run.x + 50, y: R.L.run.y + 50 }); };

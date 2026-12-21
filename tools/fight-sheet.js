@@ -9,7 +9,7 @@ const out = process.argv[2] || '/tmp/bp-sheet', only = process.argv.slice(3);
 fs.mkdirSync(out, { recursive: true });
 const h = load(), BP = h.BP, ctx = h.win.document.getElementById('game').getContext('2d');
 const draw = g => BP.render.draw(ctx, Object.assign(g.view(), { scale: 1 }));
-const TELL_AT = { 'fight-01': 2.4, 'fight-02': 2.6, 'fight-03': 2.2, 'fight-04': 2.4, 'fight-05': 1.3, 'fight-06': 2.6 };
+const TELL_AT = { 'fight-01': 1.6, 'fight-02': 2.6, 'fight-03': 1.9, 'fight-04': 1.6, 'fight-05': 0.8, 'fight-06': 2.1 };
 (async () => {
   for (const f of BP.fights.filter(x => !only.length || only.includes(x.id))) {
     const shots = [];

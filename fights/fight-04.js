@@ -6,7 +6,7 @@
   'use strict';
   var sim = root.BP && root.BP.sim || require('../sim.js');
   var aim = function (target) {
-    return [{ at: 0.4, unit: 'b-marks', set: { target: target } }, { at: 0.4, unit: 'b-mage', set: { target: target } }];
+    return [{ at: 0.2, unit: 'b-marks', set: { target: target } }, { at: 0.2, unit: 'b-mage', set: { target: target } }];
   };
   var fight = sim.pace({
     id: 'fight-04', tier: 2, name: 'The Bait', seed: 'bp-fight-04', pace: 1.1,
@@ -29,7 +29,7 @@
       { at: 3.7, unit: 'red', set: { mode: 'engage' } }
     ],
     decisions: [
-      { id: 'focus', at: 0.4, unit: 'b-marks', units: ['b-marks', 'b-mage'], label: 'Who do we hit?', default: 0, line: 10, options: [
+      { id: 'focus', at: 0.2, unit: 'b-marks', units: ['b-marks', 'b-mage'], label: 'Who do we hit?', default: 0, line: 10, options: [
         { label: 'Nearest', icon: 'nearest', orders: [], code: 'team.focus(nearest)' },
         { label: 'Mage', icon: 'focus-mage', orders: aim('role:mage'), call: 'HIT THEIR MAGE', code: 'team.focus(their.mage)',
           failWhy: 'We could not reach their mage before its blast hit all of us.' },

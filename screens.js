@@ -23,6 +23,22 @@
   }
   function clock(secs) { secs = Math.round(secs); return Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'); }
 
+  // ---------- the fix as a code diff: file:line, a red - line, a green + line ----------
+  function drawDiff(ctx, d, x, y, w, size) {
+    if (!d || !d.after) return 0;
+    var lh = Math.round(size * 1.45), h = 40 + 2 * lh + 16;
+    rr(ctx, x, y, w, h, 14); ctx.fillStyle = '#0d0f12'; ctx.fill(); ctx.strokeStyle = '#2f3339'; ctx.lineWidth = 2; ctx.stroke();
+    text(ctx, d.file + ':' + d.line, x + 22, y + 22, 22, C.muted, 'left', MONO, '700');
+    [['-', d.before, 'rgba(255,79,94,0.16)', '#ff8a94'], ['+', d.after, 'rgba(79,214,122,0.18)', '#7dffa6']].forEach(function (row, i) {
+      var ry = y + 40 + i * lh;
+      ctx.fillStyle = row[2]; ctx.fillRect(x + 8, ry, w - 16, lh - 4);
+      var fs = fitFont(ctx, row[0] + ' ' + row[1], size, 20, w - 70, '700', MONO);
+      text(ctx, row[0], x + 26, ry + lh / 2 - 1, fs, row[3], 'left', MONO, '800');
+      text(ctx, row[1], x + 58, ry + lh / 2 - 1, fs, row[3], 'left', MONO, '700');
+    });
+    return h;
+  }
+
   // ---------- THE CALL: the chosen change flashes across the arena before the replay ----------
   function drawCall(ctx, c, now) {
     var k = c.k, inK = Math.min(1, k / 0.16), out = Math.max(0, Math.min(1, (c.dur - k) / 0.22));
@@ -33,8 +49,17 @@
     text(ctx, '◆ THE CALL', W / 2, 400, 52, C.amber, 'center', MONO, '800');
     var size = fitFont(ctx, c.text, 150, 60, W - 140, '900');
     var sc = 1.35 - 0.35 * inK;
-    ctx.translate(W / 2, 560); ctx.scale(sc, sc);
+    ctx.save(); ctx.translate(W / 2, 545); ctx.scale(sc, sc);
     outlined(ctx, c.text, 0, 0, size, C.white, '900');
+    ctx.restore();
+    if (c.diff && c.diff.after) {   // the same change as code, on one line
+      var line = c.diff.file + ':' + c.diff.line + '   - ' + c.diff.before + '   + ' + c.diff.after;
+      var ds = fitFont(ctx, line, 34, 20, W - 200, '700', MONO); ctx.font = '700 ' + ds + 'px ' + MONO;
+      var x0 = W / 2 - ctx.measureText(line).width / 2, head = c.diff.file + ':' + c.diff.line + '   ', minus = '- ' + c.diff.before + '   ';
+      text(ctx, head, x0, 672, ds, C.muted, 'left', MONO, '700'); x0 += ctx.measureText(head).width;
+      text(ctx, minus, x0, 672, ds, '#ff8a94', 'left', MONO, '700'); x0 += ctx.measureText(minus).width;
+      text(ctx, '+ ' + c.diff.after, x0, 672, ds, '#7dffa6', 'left', MONO, '700');
+    }
     ctx.restore();
   }
 
@@ -78,25 +103,27 @@
     ctx.save(); ctx.fillStyle = 'rgba(4,10,8,' + (0.7 * inK) + ')'; ctx.fillRect(0, 0, W, H); ctx.restore();
     confetti(ctx, k);   // behind the card, so the numbers stay clean from 3 m
     if (k < 0.2) { ctx.save(); ctx.globalAlpha = 0.45 * (1 - k / 0.2); ctx.fillStyle = C.green; ctx.fillRect(0, 0, W, H); ctx.restore(); }
-    var cw = 1380, ch = 720, cx = W / 2 - cw / 2, cy = 170, s = 0.9 + 0.1 * inK;
-    ctx.save(); ctx.globalAlpha = inK;
+    // the card itself is opaque from its first frame (it scales in, it does not fade), so any frame is readable
+    var cw = 1380, ch = 820, cx = W / 2 - cw / 2, cy = 120, s = 0.92 + 0.08 * inK;
+    ctx.save();
     ctx.translate(W / 2, cy + ch / 2); ctx.scale(s, s); ctx.translate(-W / 2, -(cy + ch / 2));
     rr(ctx, cx, cy, cw, ch, 30); ctx.fillStyle = '#10261a'; ctx.fill(); ctx.strokeStyle = C.green; ctx.lineWidth = 8; ctx.stroke();
     rr(ctx, cx, cy, cw, 150, 30); ctx.fillStyle = '#1a6e3a'; ctx.fill(); ctx.fillRect(cx, cy + 120, cw, 30);
     outlined(ctx, '✔ BUILD PASSED', W / 2, cy + 78, 96, C.white, '900', MONO);
     // BEFORE -> NOW, the payoff in two numbers
-    var row = cy + 300, pop = Math.min(1, Math.max(0, (k - 0.35) / 0.2));
+    var row = cy + 290, pop = Math.min(1, Math.max(0, (k - 0.12) / 0.18));
     text(ctx, 'BEFORE', W / 2 - 360, row - 100, 40, '#ffb3ba', 'center', MONO, '800');
     outlined(ctx, c.before + '/5', W / 2 - 360, row, 150, C.red, '900', MONO);
     text(ctx, 'alive', W / 2 - 360, row + 96, 36, '#ffb3ba', 'center', SANS, '700');
     outlined(ctx, '→', W / 2, row, 130, C.white, '900');
     text(ctx, 'NOW', W / 2 + 360, row - 100, 40, '#b8ffd0', 'center', MONO, '800');
     ctx.save(); ctx.translate(W / 2 + 360, row); var ps = 0.6 + 0.4 * pop + 0.12 * Math.sin(pop * Math.PI); ctx.scale(ps, ps);
-    ctx.globalAlpha = inK * pop; outlined(ctx, c.now + '/5', 0, 0, 150, C.green, '900', MONO); ctx.restore();
+    outlined(ctx, c.now + '/5', 0, 0, 150, C.green, '900', MONO); ctx.restore();
     text(ctx, 'alive', W / 2 + 360, row + 96, 36, '#b8ffd0', 'center', SANS, '700');
-    if (c.why) { var ws = fitFont(ctx, c.why, 44, 28, cw - 100, '700'); text(ctx, c.why, W / 2, cy + 490, ws, C.white, 'center', SANS, '700'); }
-    // booth proof and the coach's call
-    var fy = cy + 590;
+    drawDiff(ctx, c.diff, W / 2 - 520, cy + 410, 1040, 40);
+    if (c.why) { var ws = fitFont(ctx, c.why, 44, 28, cw - 100, '700'); text(ctx, c.why, W / 2, cy + 628, ws, C.white, 'center', SANS, '700'); }
+    // booth proof and the coach's call (only when the fight has 2+ fixes, so the coach's pick means something)
+    var fy = cy + 700;
     if (c.coach && c.coach.matched) {
       var label = '★ Matched the coach\'s call', bw = 640;
       rr(ctx, W / 2 - bw / 2, fy - 36, bw, 72, 36); ctx.fillStyle = C.amber; ctx.fill();
@@ -108,16 +135,16 @@
     var runs = c.runs === 1 ? 'FIRST RUN!' : c.runs + ' runs';
     var proof = !c.stat ? '' : (c.stat.plays >= 3 ? c.stat.pct + '% of the booth found this fix on the first run'
       : 'You are player #' + c.stat.plays + ' to fix this one here');
-    text(ctx, runs + (proof ? '  ·  ' + proof : ''), W / 2, cy + 670, 34, c.runs === 1 ? C.amber : '#cfe9d8', 'center', SANS, '800');
+    text(ctx, runs + (proof ? '  ·  ' + proof : ''), W / 2, cy + 768, 34, c.runs === 1 ? C.amber : '#cfe9d8', 'center', SANS, '800');
     ctx.restore();
-    if (c.skip) text(ctx, 'tap to continue', W / 2, cy + ch + 70, 30, 'rgba(255,255,255,0.7)', 'center', SANS, '700');
+    if (c.skip) text(ctx, 'tap to continue', W / 2, cy + ch + 50, 30, 'rgba(255,255,255,0.7)', 'center', SANS, '700');
   }
 
   // ---------- attract title: the bot's fight plays underneath, title and best runs on the right ----------
   function drawTitle(ctx, v) {
     var p = L.watches, pulse = 0.5 + 0.5 * Math.sin(v.now * 4);
     if (!v.attract) { ctx.fillStyle = 'rgba(16,17,19,0.85)'; ctx.fillRect(0, 0, W, H); }
-    rr(ctx, p.x - 8, p.y - 8, p.w + 16, p.h + 220, 20); ctx.fillStyle = 'rgba(14,15,18,0.97)'; ctx.fill();
+    rr(ctx, p.x - 8, p.y - 8, p.w + 16, p.h + 220, 20); ctx.fillStyle = '#0e0f12'; ctx.fill();
     ctx.strokeStyle = C.amber; ctx.lineWidth = 3; ctx.stroke();
     ctx.fillStyle = C.amber; R.diamond(ctx, p.x + p.w / 2, p.y + 60, 34); ctx.fill();
     text(ctx, 'BREAKPOINT', p.x + p.w / 2, p.y + 140, 58, C.text, 'center', MONO, '800');
@@ -133,6 +160,13 @@
     text(ctx, 'FEWEST RUNS', p.x + p.w / 2, y + 160, 30, C.amber, 'center', MONO, '800');
     var top = v.top || [];
     if (!top.length) text(ctx, 'be the first', p.x + p.w / 2, y + 210, 30, C.muted, 'center', SANS, '700');
+    if (top.length < 5 && v.dayStats) {   // fill the empty rows with today's booth totals
+      var sy = y + 206 + Math.max(1, top.length) * 46 + 16;
+      statLines(v.dayStats).slice(0, 4 - Math.max(0, top.length - 1)).forEach(function (ln, i) {
+        var fs = fitFont(ctx, ln, 26, 16, p.w - 40, '700');
+        text(ctx, ln, p.x + p.w / 2, sy + i * 38, fs, i === 0 ? C.text : C.muted, 'center', SANS, '700');
+      });
+    }
     top.forEach(function (s, i) {
       var ry = y + 206 + i * 46;
       text(ctx, (i + 1) + '. ' + s.initials, p.x + 34, ry, 32, C.text, 'left', MONO, '800');
@@ -198,6 +232,14 @@
       button(ctx, againBtn, C.green, '#0c2a16', 56);
     }
   }
+  // Today's booth totals in plain words (shown where the leaderboard still has empty rows).
+  function statLines(st) {
+    if (!st) return [];
+    var out = ['TODAY AT THE BOOTH', st.players + (st.players === 1 ? ' player' : ' players') + ' today'];
+    if (st.fights) out.push(st.firstRunPct + '% fixed it on the first run');
+    out.push(st.topCall ? 'Most-found fix: ' + st.topCall : 'Most-found fix: nobody yet');
+    return out;
+  }
   // Two boards side by side: TODAY (resets at midnight, what the booth plays for) and ALL-TIME.
   function drawBoard(ctx, v) {
     var b = v.board;
@@ -206,7 +248,15 @@
     [['TODAY', b.today, W / 2 - 900], ['ALL-TIME', b.all, W / 2 + 30]].forEach(function (col) {
       var x0 = col[2], list = col[1] || [];
       text(ctx, col[0], x0 + 435, 218, 42, col[0] === 'TODAY' ? C.green : C.blue, 'center', MONO, '800');
-      if (!list.length) text(ctx, 'No scores yet', x0 + 435, 420, 44, C.muted, 'center', SANS, '700');
+      if (!list.length) text(ctx, 'No scores yet', x0 + 435, 300, 40, C.muted, 'center', SANS, '700');
+      if (col[0] === 'TODAY' && list.length < 5 && b.stats) {   // fill the empty rows with today's booth totals
+        var by = 250 + Math.max(1, list.length) * 62 + 20, lines = statLines(b.stats);
+        rr(ctx, x0, by, 870, 70 + (lines.length - 1) * 58, 16); ctx.fillStyle = '#16231b'; ctx.fill(); ctx.strokeStyle = C.greenDark; ctx.lineWidth = 3; ctx.stroke();
+        lines.forEach(function (ln, i) {
+          var fs = fitFont(ctx, ln, i ? 34 : 30, 20, 820, '800');
+          text(ctx, ln, x0 + 435, by + 38 + i * 58, fs, i ? C.text : C.green, 'center', i ? SANS : MONO, '800');
+        });
+      }
       list.forEach(function (s, i) {
         var y = 250 + i * 62, me = s.id === b.highlight;
         rr(ctx, x0, y, 870, 54, 12); ctx.fillStyle = me ? 'rgba(255,197,66,0.25)' : (i % 2 ? '#191b1f' : '#1e2025'); ctx.fill();

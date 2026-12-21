@@ -72,12 +72,38 @@
     }
 
     // Booth stats, per fight: plays, fixes found on the first run, and which edit fixed it.
-    function recordFight(fightId, runs, key) {
+    // With a day, the same counts also go into that day's totals (the leaderboard's empty space shows them).
+    function recordFight(fightId, runs, key, day) {
       var st = data.stats[fightId] || (data.stats[fightId] = { plays: 0, firstRun: 0, edits: {} });
       st.plays++; if (runs === 1) st.firstRun++;
       if (key) st.edits[key] = (st.edits[key] || 0) + 1;
+      if (day) {
+        var dd = dayOf(day);
+        dd.fights++; if (runs === 1) dd.firstRun++;
+        if (key) dd.edits[fightId + '|' + key] = (dd.edits[fightId + '|' + key] || 0) + 1;
+      }
       save();
       return firstRun(fightId);
+    }
+    // Per-day booth totals, kept for the last 3 days only: sessions played, fights fixed, first-run fixes, fixes found.
+    function dayOf(day) {
+      var days = data.days || (data.days = {});
+      if (!days[day]) {
+        days[day] = { players: 0, fights: 0, firstRun: 0, edits: {} };
+        Object.keys(days).sort().slice(0, -3).forEach(function (k) { delete days[k]; });
+      }
+      return days[day];
+    }
+    function recordSession(day) { if (day) { dayOf(day).players++; save(); } }
+    // { players, fights, firstRunPct, top: { fight, key, count } | null } for that day (zeros when nobody played).
+    function dayStats(day) {
+      var dd = data.days && data.days[day];
+      if (!dd) return { players: 0, fights: 0, firstRunPct: 0, top: null };
+      var top = null;
+      Object.keys(dd.edits).forEach(function (k) {
+        if (!top || dd.edits[k] > top.count) top = { fight: k.split('|')[0], key: k.split('|')[1], count: dd.edits[k] };
+      });
+      return { players: dd.players, fights: dd.fights, firstRunPct: dd.fights ? Math.round(100 * dd.firstRun / dd.fights) : 0, top: top };
     }
     function firstRun(fightId) {
       var st = data.stats[fightId];
@@ -96,9 +122,9 @@
     function setSessionFights(n) { data.settings.sessionFights = Math.max(1, Math.min(3, n | 0)); save(); }
     function checkPin(pin) { return String(pin) === String(data.settings.pin); }
     function clearBoard() { data.scores = []; save(); }
-    function clearStats() { data.stats = {}; save(); }
+    function clearStats() { data.stats = {}; data.days = {}; save(); }
 
-    return { board: board, rankFor: rankFor, addScore: addScore, recordFight: recordFight, firstRun: firstRun,
+    return { board: board, rankFor: rankFor, addScore: addScore, recordFight: recordFight, firstRun: firstRun, recordSession: recordSession, dayStats: dayStats,
       coachPick: coachPick, setCoachPick: setCoachPick, sessionFights: sessionFights, setSessionFights: setSessionFights,
       checkPin: checkPin, clearBoard: clearBoard, clearStats: clearStats, TOP: TOP };
   }

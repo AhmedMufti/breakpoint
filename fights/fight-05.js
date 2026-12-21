@@ -34,12 +34,12 @@
         { label: 'Group up', icon: 'group', orders: [{ at: 0.5, unit: 'blue', set: { target: 'guard:b-tank' } }], call: 'GROUP UP ON OUR TANK', code: 'team.regroup(on: tank)',
           why: 'We fought as five on our side, out of reach of their healer.', freeze: 'Back together: five of us, on our side' }
       ] },
-      { id: 'fighter', at: 1.0, unit: 'b-fighter', label: 'What does our fighter do?', default: 0, line: 15, options: [
-        { label: 'Charge', icon: 'fight', orders: [], code: 'fighter.charge()' },
-        { label: 'Hit tank', icon: 'focus-tank', orders: [{ at: 1.0, unit: 'b-fighter', set: { target: 'role:tank' } }], call: 'FIGHTER: HIT THEIR TANK',
-          code: 'fighter.aim(their.tank)', failWhy: 'Still alone: our fighter went down, and four of us lost to five.' },
-        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.0, unit: 'b-fighter', set: { target: 'role:support' } }], call: 'FIGHTER: HIT THEIR HEALER', code: 'fighter.aim(their.healer)',
-          failWhy: 'Alone, our fighter died before it reached their healer.' }
+      { id: 'team', at: 1.8, unit: 'blue', label: 'What does the team do?', default: 0, line: 15, options: [
+        { label: 'Fight on', icon: 'fight', orders: [], code: 'team.fight()' },
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.8, unit: 'blue', set: { target: 'role:support' } }], call: 'TEAM: HIT THEIR HEALER',
+          code: 'team.aim(their.healer)', failWhy: 'Too late: our fighter was already down, and four of us walked into five.' },
+        { label: 'Hit tank', icon: 'focus-tank', orders: [{ at: 1.8, unit: 'blue', set: { target: 'role:tank' } }], call: 'TEAM: HIT THEIR TANK',
+          code: 'team.aim(their.tank)', failWhy: 'Too late: our fighter was already down, and their healer kept their tank up.' }
       ] }
     ]
   });
