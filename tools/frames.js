@@ -7,33 +7,43 @@ const { load } = require('./harness.js');
 const out = process.argv[2] || '/tmp/bp-frames';
 fs.mkdirSync(out, { recursive: true });
 const h = load();
-const R = h.BP.render;
 const save = name => { h.shot(path.join(out, name + '.png')); console.log('wrote', path.join(out, name + '.png')); };
-const until = (pred, maxMs) => { for (let t = 0; t < (maxMs || 20000) && !pred(); t += 16) h.step(16); };
-
-h.step(1500); save('00-title');
+const until = (pred, maxMs) => { for (let t = 0; t < (maxMs || 30000) && !pred(); t += 16) h.step(16); };
 const g = h.game;
-h.tap(960, 700);                                  // any tap starts
-until(() => g.state === 'intro' && g.fc.t > 3.5); save('01-loss-midfight');
-until(() => g.state === 'crash'); h.step(700); save('02-loss-banner');
-until(() => g.state === 'debug'); h.step(400); save('03-paused-instruction');
+
+// attract: the bot fixing fight 1 behind the title
+until(() => g.attract && g.attract.state === 'debug' && g.attract.tilesFor >= 0); h.step(500); save('00-attract-bot-tiles');
+until(() => g.attract && g.attract.state === 'call'); h.step(300); save('01-attract-call');
+h.tap(960, 500);                                   // any tap starts
+until(() => g.state === 'intro' && g.fc.t > 2.4); save('02-loss-clue-heal-numbers');
+until(() => g.state === 'crash'); h.step(700); save('03-crash-banner');
+until(() => g.state === 'debug'); h.step(400); save('04-paused');
 const d = g.fc.fight.decisions[0];
-const bp = R.diamondPos(d); h.tap(bp.x, bp.y); h.step(300); save('04-tiles-question');
-const lose = d.options.findIndex(o => o.label === 'Tank');
-g.tapTile(lose); h.step(300); save('05-run-ready');
-g.tapRun();
-until(() => g.state === 'failed'); h.step(300); save('06-tests-failed');
-until(() => g.state === 'debug'); h.step(300); save('07-after-fail-guidance');
-g.tapBreakpoint(0); h.step(200); save('08-tiles-tried');
-g.tapTile(d.options.findIndex(o => o.label === 'Healer')); h.step(100);
-g.tapRun();
-until(() => g.state === 'replay' && g.fc.t >= d.at + 0.6); save('09-slowmo-ghost');
-until(() => g.state === 'replay' && g.fc.t >= 5.5); save('10-replay-late-ghost');
-until(() => g.state === 'passed'); h.step(900); save('11-build-passed-why');
-until(() => g.state === 'intro' && g.fc.fight.id === 'fight-02'); until(() => g.fc.t >= 2.6); save('12-fight2-blast-warning');
-until(() => g.state === 'debug');
-g.tapBreakpoint(1); h.step(200); save('13-fight2-tiles');
-g.tapTile(1); g.tapRun(); until(() => g.state === 'passed');
-until(() => g.state === 'intro' && g.fc.fight.id === 'fight-03'); until(() => g.fc.t >= 2.2); save('14-fight3-dive-tell');
-until(() => g.state === 'debug'); g.tapBreakpoint(1); h.step(200); save('15-fight3-tiles');
+g.tapBreakpoint(0); h.step(300); save('05-tiles-clear-of-units');
+g.tapTile(d.options.findIndex(o => o.label === 'Tank')); h.step(200); g.tapRun();
+h.step(250); save('06-the-call-flash');
+until(() => g.state === 'failed'); h.step(900); save('07-tests-failed-reason');
+until(() => g.state === 'debug'); h.step(300); save('08-after-fail-same-diamond');
+g.tapBreakpoint(0); g.tapTile(d.options.findIndex(o => o.label === 'Healer')); g.tapRun();
+until(() => g.state === 'replay' && g.fc.freezeT > 0); h.step(160); save('09-freeze-caption');
+until(() => g.state === 'passed'); h.step(1200); save('10-result-card');
+h.step(400); g.pointerDown({ x: 960, y: 540 });     // tap to continue
+until(() => g.state === 'intro' && g.fc.t > 2.6); save('11-fight2-blast-tell');
+until(() => g.state === 'debug'); g.tapBreakpoint(1); h.step(200); save('12-fight2-tiles');
+g.tapTile(1); g.tapRun();
+until(() => g.state === 'replay' && g.fc.freezeT > 0); h.step(160); save('13-fight2-freeze');
+until(() => g.state === 'passed'); h.step(1500); save('14-fight2-card');
+until(() => g.state === 'results'); h.step(200); save('15-results-initials');
+['B', 'U', 'G'].forEach(k => g.key(k)); g.key('Enter'); h.step(300); save('16-leaderboard');
+g.key('O', true); h.step(100); save('17-operator-pin');
+'0909'.split('').forEach(k => g.key(k)); g.key('Enter'); h.step(100); save('18-operator-menu');
+g.key('Escape');
+// fight 3's tells and tile placement, from a fresh 3-fight game
+const f3 = h.BP.fights.find(f => f.id === 'fight-03');
+const g3 = h.BP.createGame({ fights: [f3], sessionFights: 1 });
+g3.startSession(); for (let i = 0; i < 400 && g3.fc.t < 2.2; i++) g3.update(1 / 60);
+h.BP.render.draw(h.win.document.getElementById('game').getContext('2d'), Object.assign(g3.view(), { scale: 1 })); save('19-fight3-dive-tell');
+for (let i = 0; i < 2000 && g3.state !== 'debug'; i++) g3.update(1 / 30);
+g3.tapBreakpoint(1); g3.update(0.2);
+h.BP.render.draw(h.win.document.getElementById('game').getContext('2d'), Object.assign(g3.view(), { scale: 1 })); save('20-fight3-tiles');
 console.log(JSON.stringify({ state: g.state, errors: h.errors.slice(0, 3) }));

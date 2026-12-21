@@ -30,40 +30,65 @@
   function tx(t) { return L.track.x + Math.max(0, Math.min(1, t / L.span)) * L.track.w; }
   function tFromX(x) { return Math.max(0, Math.min(L.span, (x - L.track.x) / L.track.w * L.span)); }
   function diamondPos(d) { return { x: tx(d.at), y: L.gutter.y + 46 }; }
-  // Option tiles sit in a band at the top or bottom of the arena, with the decision's question above them.
-  var TILE = { w: 330, h: 190, gap: 30, q: 64 };
-  function tileBand(top) {
-    var y = top ? L.arena.y + 14 : L.arena.y + L.arena.h - TILE.h - TILE.q - 24;
-    return { y: y, h: TILE.q + TILE.h + 10 };
+  // Option tiles live in a compact panel placed where it covers no unit at the breakpoint's moment:
+  // a row of tiles, or a column when a row cannot fit anywhere clear.
+  // Three layouts, tried in this order: a row of tall tiles, a strip of wide tiles, a column of wide tiles.
+  var LAYOUTS = {
+    row: { w: 214, h: 138, gap: 14, pad: 14, q: 52, dir: 'x' },
+    strip: { w: 300, h: 82, gap: 12, pad: 14, q: 52, dir: 'x' },
+    col: { w: 390, h: 92, gap: 12, pad: 14, q: 52, dir: 'y' }
+  };
+  var ORDER = ['row', 'strip', 'col'];
+  function panelSize(n, kind) {
+    var t = LAYOUTS[kind];
+    return t.dir === 'y' ? { w: t.w + 2 * t.pad, h: t.pad + t.q + n * t.h + (n - 1) * t.gap + t.pad }
+      : { w: n * t.w + (n - 1) * t.gap + 2 * t.pad, h: t.pad + t.q + t.h + t.pad };
   }
-  function tileRects(n, top) {
-    var total = n * TILE.w + (n - 1) * TILE.gap;
-    var x0 = L.arena.x + (L.arena.w - total) / 2, y = tileBand(top).y + TILE.q;
+  // Screen boxes of everything a panel must not hide: each live unit with its HP bar and focus ring.
+  function unitBoxes(frame, units) {
     var out = [];
-    for (var i = 0; i < n; i++) out.push({ x: x0 + i * (TILE.w + TILE.gap), y: y, w: TILE.w, h: TILE.h });
+    frame.forEach(function (f, k) {
+      if (!f.alive) return;
+      var x = wx(f.x), y = wy(f.y), r = units[k].radius * S * 1.25;
+      out.push({ k: k, x0: x - r - 18, y0: y - r - 36, x1: x + r + 18, y1: y + r + 18 });
+    });
     return out;
   }
-  // Pick the band that hides the least: the units this decision is about count most, then units a fight's
-  // tells point at (e.g. a diver and its victim), then everyone else. Ties: away from the decided units.
-  function tilesTopFor(frame, idx, units, important) {
-    important = important || [];
-    function covered(top) {
-      var bnd = tileBand(top), n = 0;
-      frame.forEach(function (f, k) {
-        var y = wy(f.y), r = units[k].radius * S * 0.7;   // hidden if most of the disc is under the band
-        if (!f.alive || y + r <= bnd.y || y - r >= bnd.y + bnd.h) return;
-        n += idx.indexOf(k) >= 0 ? 20 : (important.indexOf(k) >= 0 ? 6 : 1);
-      });
-      return n;
-    }
-    var top = covered(true), bottom = covered(false);
-    if (top !== bottom) return top < bottom;
-    var my = 0; idx.forEach(function (k) { my += frame[k].y; });
-    return idx.length ? my / idx.length > sim.WORLD.h * 0.5 : false;
+  function tilePanel(frame, units, n, idx, important) {
+    idx = idx || []; important = important || [];
+    var a = L.arena, boxes = unitBoxes(frame, units), cx = 0, cy = 0;
+    boxes.push({ k: -1, x0: a.x + 50, y0: a.y + 10, x1: a.x + 256, y1: a.y + 72 });   // the PAUSED chip
+    idx.forEach(function (k) { cx += wx(frame[k].x); cy += wy(frame[k].y); });
+    if (idx.length) { cx /= idx.length; cy /= idx.length; } else { cx = a.x + a.w / 2; cy = a.y + a.h / 2; }
+    var best = null;
+    ORDER.forEach(function (kind, li) {
+      var sz = panelSize(n, kind);
+      for (var y = a.y + 8; y + sz.h <= a.y + a.h - 8; y += 12) {
+        for (var x = a.x + 8; x + sz.w <= a.x + a.w - 8; x += 12) {
+          var cost = 0;
+          for (var b = 0; b < boxes.length; b++) {
+            var q = boxes[b];
+            if (q.x1 <= x || q.x0 >= x + sz.w || q.y1 <= y || q.y0 >= y + sz.h) continue;
+            cost += idx.indexOf(q.k) >= 0 ? 20 : (important.indexOf(q.k) >= 0 ? 6 : 1);
+          }
+          var dx = x + sz.w / 2 - cx, dy = y + sz.h / 2 - cy;
+          var score = cost * 1e8 + li * 1e7 + dx * dx + dy * dy;   // clear first, then the preferred layout, then close by
+          if (!best || score < best.score) best = { x: x, y: y, w: sz.w, h: sz.h, kind: kind, cost: cost, score: score, n: n };
+        }
+      }
+    });
+    return best;
   }
 
-  var startBtn = { x: W / 2 - 260, y: 640, w: 520, h: 130 };
-  var againBtn = { x: W / 2 - 260, y: 820, w: 520, h: 120 };
+  function tileRects(n, panel) {
+    var out = [], t = LAYOUTS[panel.kind];
+    for (var i = 0; i < n; i++) {
+      out.push(t.dir === 'y' ? { x: panel.x + t.pad, y: panel.y + t.pad + t.q + i * (t.h + t.gap), w: t.w, h: t.h }
+        : { x: panel.x + t.pad + i * (t.w + t.gap), y: panel.y + t.pad + t.q, w: t.w, h: t.h });
+    }
+    return out;
+  }
+
   function inRect(p, r) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
 
   // ---------- timeline sampling ----------
@@ -155,8 +180,8 @@
       }
     }
     if (v.session) {
-      var secs = Math.floor(v.session.time);
-      text(ctx, '⏱ ' + Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'), 1560, 37, 30, C.text, 'left', MONO, '700');
+      var secs = Math.floor(v.session.time);   // one clock at a time: the session clock only while paused
+      if (v.session.clock) text(ctx, '⏱ ' + Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'), 1560, 37, 30, C.text, 'left', MONO, '700');
       text(ctx, '▶ ' + v.session.runs, 1770, 37, 30, C.green, 'left', MONO, '700');
       for (var f = 0; f < v.session.total; f++) {
         var x = 1100 + f * 56;
@@ -166,57 +191,74 @@
     }
   }
 
+  // Original arena: a lit grid floor with two spawn pads, a soft vignette, no lanes, towers or minimap.
   function drawArenaFloor(ctx, v) {
     var a = L.arena;
-    rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.fillStyle = '#1d2024'; ctx.fill();
     ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
-    // faint editor-style rows (no line numbers: they read as noise to non-coders)
-    ctx.fillStyle = 'rgba(255,255,255,0.018)';
-    for (var row = 0; row < 31; row++) if (row % 2) ctx.fillRect(a.x, a.y + row * 24, a.w, 24);
-    // two home pads and a centre line
-    ctx.globalAlpha = 0.16;
-    ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(wx(160), wy(310), 230, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(wx(1040), wy(310), 230, 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.setLineDash([14, 14]); ctx.strokeStyle = '#33373d'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(wx(600), a.y + 10); ctx.lineTo(wx(600), a.y + a.h - 10); ctx.stroke(); ctx.setLineDash([]);
+    var bg = ctx.createLinearGradient(a.x, a.y, a.x, a.y + a.h);
+    bg.addColorStop(0, '#1f2328'); bg.addColorStop(1, '#191c20');
+    ctx.fillStyle = bg; ctx.fillRect(a.x, a.y, a.w, a.h);
+    // floor grid: thin lines every 60 world px, a brighter line every 4th
+    for (var gx = 0; gx <= sim.WORLD.w; gx += 60) {
+      ctx.fillStyle = gx % 240 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.028)'; ctx.fillRect(wx(gx) - 1, a.y, 2, a.h);
+    }
+    for (var gy = 0; gy <= sim.WORLD.h; gy += 60) {
+      ctx.fillStyle = gy % 240 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.028)'; ctx.fillRect(a.x, wy(gy) - 1, a.w, 2);
+    }
+    // spawn pads: rounded platforms with a team-coloured rim and chevrons pointing at the middle
+    [['blue', 175, 1], ['red', 1025, -1]].forEach(function (p) {
+      var col = p[0] === 'blue' ? '56,182,255' : '255,79,94', px = wx(p[1]), py = wy(310), w = 300, h = 560;
+      var glow = ctx.createRadialGradient(px, py, 20, px, py, 360);
+      glow.addColorStop(0, 'rgba(' + col + ',0.13)'); glow.addColorStop(1, 'rgba(' + col + ',0)');
+      ctx.fillStyle = glow; ctx.fillRect(px - 380, py - 380, 760, 760);
+      rr(ctx, px - w / 2, py - h / 2, w, h, 40); ctx.fillStyle = 'rgba(' + col + ',0.05)'; ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(' + col + ',0.35)'; ctx.stroke();
+      ctx.strokeStyle = 'rgba(' + col + ',0.22)'; ctx.lineWidth = 6;
+      for (var c = -1; c <= 1; c++) {
+        var cx = px + p[2] * (w / 2 + 40), cy = py + c * 70;
+        ctx.beginPath(); ctx.moveTo(cx - p[2] * 14, cy - 18); ctx.lineTo(cx + p[2] * 8, cy); ctx.lineTo(cx - p[2] * 14, cy + 18); ctx.stroke();
+      }
+    });
+    // centre ring
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(wx(600), wy(310), 120, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(wx(600), wy(310), 10, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
     // who is who, in words (no team logos)
     ctx.globalAlpha = 0.5;
-    text(ctx, 'YOU', a.x + 30, a.y + 116, 46, C.blue, 'left', MONO, '800');
-    text(ctx, 'ENEMY', a.x + a.w - 30, a.y + 116, 46, C.red, 'right', MONO, '800');
+    text(ctx, 'YOU', a.x + 30, a.y + a.h - 40, 46, C.blue, 'left', MONO, '800');
+    text(ctx, 'ENEMY', a.x + a.w - 30, a.y + a.h - 40, 46, C.red, 'right', MONO, '800');
     ctx.globalAlpha = 1;
+    // light vignette
+    var vg = ctx.createRadialGradient(a.x + a.w / 2, a.y + a.h / 2, a.h * 0.45, a.x + a.w / 2, a.y + a.h / 2, a.w * 0.62);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg; ctx.fillRect(a.x, a.y, a.w, a.h);
     ctx.restore();
     ctx.strokeStyle = C.line; ctx.lineWidth = 2; rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.stroke();
+  }
+
+  function warnSign(ctx, x, y, size, now) {   // a pulsing ⚠ with a dark outline, readable on any floor
+    var k = 1 + 0.12 * Math.sin(now * 8);
+    ctx.save(); ctx.translate(x, y); ctx.scale(k, k);
+    ctx.font = '900 ' + size + 'px ' + SANS; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = size * 0.1; ctx.strokeStyle = '#140405'; ctx.strokeText('⚠', 0, 0);
+    ctx.fillStyle = '#ff4f5e'; ctx.fillText('⚠', 0, 0); ctx.restore();
   }
 
   function drawFight(ctx, v) {
     var run = v.run, t = v.t, units = run.units;
     var fr = frameAt(run, t);
-    var a = L.arena;
+    var a = L.arena, pulse = 0.5 + 0.5 * Math.sin(v.now * 8), warns = [];
     ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
 
-    // ghost of the original losing timeline
-    if (v.ghost) {
-      var gf = frameAt(v.ghost, t);
-      gf.forEach(function (g, k) {
-        var gx = wx(g.x), gy = wy(g.y), gr = units[k].radius * S * 1.25;
-        if (g.alive) unitDisc(ctx, units[k].team, units[k].role, gx, gy, gr, 0.85, true);
-        else if (units[k].team === 'blue' && fr[k].alive) { // died in the old run, alive now: say so
-          ctx.save(); ctx.globalAlpha = 0.8; ctx.strokeStyle = C.white; ctx.lineWidth = 3; ctx.setLineDash([6, 6]);
-          ctx.beginPath(); ctx.arc(gx, gy, gr, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-          text(ctx, '✖', gx, gy, 30, C.white, 'center', SANS, '900'); ctx.restore();
-        }
-      });
-    }
-
-    // telegraphed blasts
+    // telegraphed blasts: a thick pulsing warning ring with a big ⚠, filling up until it lands
     run.events.forEach(function (e) {
       if (e.type === 'blast-warn' && t >= e.t && t < e.landT) {
         var p = (t - e.t) / (e.landT - e.t);
         ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(255,138,61,' + (0.12 + 0.18 * p) + ')'; ctx.fill();
-        ctx.lineWidth = 4; ctx.strokeStyle = C.blast; ctx.setLineDash([12, 10]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(255,138,61,' + (0.14 + 0.2 * p + 0.08 * pulse) + ')'; ctx.fill();
+        ctx.lineWidth = 8 + 5 * pulse; ctx.strokeStyle = C.blast; ctx.setLineDash([22, 14]); ctx.stroke(); ctx.setLineDash([]);
         ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S * p, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,138,61,0.35)'; ctx.fill();
+        warns.push([wx(e.x), wy(e.y)]);
       }
       if (e.type === 'blast' && t >= e.t && t < e.t + 0.4) {
         var q = (t - e.t) / 0.4;
@@ -225,27 +267,13 @@
       }
     });
 
-    // heal beams and attack tracers (recent events only)
+    // heal beams, attack tracers, shield pops (recent events only)
     eventsBetween(run, t - 0.3, t).forEach(function (e) {
       var age = (t - e.t) / 0.3;
       if (e.type === 'heal') {
         var s = fr[e.from], d = fr[e.to];
         ctx.strokeStyle = 'rgba(109,255,160,' + (0.9 * (1 - age)) + ')'; ctx.lineWidth = 10;
         ctx.beginPath(); ctx.moveTo(wx(s.x), wy(s.y)); ctx.lineTo(wx(d.x), wy(d.y)); ctx.stroke();
-      }
-    });
-    // heal numbers float longer and big, so a busy healer is obvious evidence
-    eventsBetween(run, t - 0.8, t).forEach(function (e) {
-      if (e.type !== 'heal') return;
-      var age = (t - e.t) / 0.8, d = fr[e.to], big = e.amt >= 150;
-      ctx.save(); ctx.globalAlpha = 1 - age; ctx.lineWidth = 6; ctx.strokeStyle = '#06210f';
-      ctx.font = '900 ' + (big ? 54 : 36) + 'px ' + SANS; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      var hx = wx(d.x) + 34, hy = wy(d.y) - 52 - age * 46;
-      ctx.strokeText('+' + e.amt, hx, hy); ctx.fillStyle = C.heal; ctx.fillText('+' + e.amt, hx, hy); ctx.restore();
-    });
-    eventsBetween(run, t - 0.3, t).forEach(function (e) {
-      var age = (t - e.t) / 0.3;
-      if (e.type === 'heal') {
       } else if (e.type === 'hit' && age < 0.6) {
         var p1 = fr[e.from], p2 = fr[e.to];
         var col = units[e.from].team === 'blue' ? '255,255,255' : '255,120,130';
@@ -258,15 +286,17 @@
       }
     });
 
-    // tells: an enemy's aim line, e.g. a diver heading for our backline
+    // tells: an enemy's aim line, e.g. a diver heading for our backline, with a big pulsing ⚠ on the victim
     (v.fight && v.fight.tells || []).forEach(function (tl) {
       if (tl.type !== 'aim') return;
       var k = -1; units.forEach(function (u, i) { if (u.id === tl.unit) k = i; });
       if (k < 0 || !fr[k].alive || fr[k].target < 0 || !fr[fr[k].target].alive) return;
       var s0 = fr[k], s1 = fr[s0.target];
-      ctx.strokeStyle = 'rgba(255,79,94,0.85)'; ctx.lineWidth = 6; ctx.setLineDash([18, 12]);
+      ctx.strokeStyle = 'rgba(255,79,94,' + (0.65 + 0.35 * pulse) + ')'; ctx.lineWidth = 10 + 4 * pulse; ctx.setLineDash([26, 16]);
       ctx.beginPath(); ctx.moveTo(wx(s0.x), wy(s0.y)); ctx.lineTo(wx(s1.x), wy(s1.y)); ctx.stroke(); ctx.setLineDash([]);
-      text(ctx, '⚠', wx(s1.x) - 46, wy(s1.y) - 46, 40, C.red, 'center', SANS, '900');
+      // the ⚠ sits just past the victim, on the far side from the attacker
+      var dx = s1.x - s0.x, dy = s1.y - s0.y, dl = Math.sqrt(dx * dx + dy * dy) || 1;
+      warns.push([wx(s1.x) + dx / dl * 110, wy(s1.y) + dy / dl * 110]);
     });
 
     // focus line for the highlighted unit(s)
@@ -277,6 +307,13 @@
       ctx.beginPath(); ctx.moveTo(wx(u.x), wy(u.y)); ctx.lineTo(wx(tg.x), wy(tg.y)); ctx.stroke(); ctx.setLineDash([]);
     });
 
+    // soft shadows under live units
+    fr.forEach(function (u, k) {
+      if (!u.alive) return;
+      var r = units[k].radius * S * 1.25;
+      ctx.save(); ctx.globalAlpha = 0.45; ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.ellipse(wx(u.x) + 4, wy(u.y) + r * 0.85, r * 1.05, r * 0.38, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    });
     // units: dead markers, then live discs with HP bars
     fr.forEach(function (u, k) {
       var info = units[k], r = info.radius * S * 1.25, x = wx(u.x), y = wy(u.y);
@@ -286,7 +323,6 @@
         return;
       }
       if ((v.highlight || []).indexOf(k) >= 0) {
-        var pulse = 0.5 + 0.5 * Math.sin(v.now * 6);
         ctx.beginPath(); ctx.arc(x, y, r + 14 + pulse * 6, 0, Math.PI * 2); ctx.strokeStyle = C.amber; ctx.lineWidth = 6; ctx.stroke();
       }
       unitDisc(ctx, info.team, info.role, x, y, r, 1, false);
@@ -295,6 +331,30 @@
       ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(x - bw / 2, y - r - 22, bw, 12);
       ctx.fillStyle = frac > 0.5 ? (info.team === 'blue' ? C.blue : C.red) : (frac > 0.25 ? C.amber : '#ff3b3b');
       ctx.fillRect(x - bw / 2 + 2, y - r - 20, (bw - 4) * frac, 8);
+    });
+    warns.forEach(function (w) { warnSign(ctx, w[0], w[1], 120, v.now); });   // tells sit above the units
+    ctx.restore();
+  }
+
+  // Floating combat numbers: drawn last over the arena, big, with a dark outline. Heals green, big hits
+  // white on enemies and red on us. Small chip damage is left out so the numbers stay readable.
+  function drawNumbers(ctx, v) {
+    if (!v.run) return;
+    var run = v.run, t = v.t, units = run.units, fr = frameAt(run, t), a = L.arena;
+    ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    // damage first, heals on top (a busy healer is the clue in fight 1)
+    var list = eventsBetween(run, t - 0.85, t).filter(function (e) { return e.type === 'heal' || ((e.type === 'hit' || e.type === 'blast-hit') && e.amt >= 200); });
+    list.sort(function (p, q) { return (p.type === 'heal') - (q.type === 'heal'); });
+    list.forEach(function (e) {
+      var heal = e.type === 'heal';
+      var age = (t - e.t) / 0.85, d = fr[e.to], big = e.amt >= 150;
+      var size = big ? 64 : 46, side = heal ? 72 : -72, hx = wx(d.x) + side, hy = wy(d.y) - 64 - age * 50;
+      var col = heal ? C.heal : (units[e.to].team === 'blue' ? '#ff6b78' : C.white);
+      ctx.globalAlpha = Math.min(1, (1 - age) * 1.6);
+      ctx.font = '900 ' + size + 'px ' + SANS; ctx.lineWidth = size * 0.2; ctx.strokeStyle = '#08090b';
+      var s = (heal ? '+' : '-') + e.amt;
+      ctx.strokeText(s, hx, hy); ctx.fillStyle = col; ctx.fillText(s, hx, hy);
     });
     ctx.restore();
   }
@@ -348,8 +408,8 @@
       // played part of the track, coloured by who is ahead
       var end = Math.min(v.t, v.run.endT);
       ctx.fillStyle = v.trackColor || C.blueDark; rr(ctx, tr.x + 3, tr.y + 6, Math.max(0, tx(end) - tr.x - 6), tr.h - 12, 6); ctx.fill();
-      if (v.ghost) { // where the original timeline crashed
-        var gx = tx(v.ghost.endT);
+      if (v.oldEnd) { // where the original timeline crashed
+        var gx = tx(v.oldEnd);
         ctx.strokeStyle = C.red; ctx.lineWidth = 5;
         ctx.beginPath(); ctx.moveTo(gx - 12, tr.y + 10); ctx.lineTo(gx + 12, tr.y + tr.h - 10); ctx.moveTo(gx + 12, tr.y + 10); ctx.lineTo(gx - 12, tr.y + tr.h - 10); ctx.stroke();
       } else if (v.run.winner === 'red' && v.t >= v.run.endT) {
@@ -364,13 +424,14 @@
     // breakpoints
     (v.breakpoints || []).forEach(function (bp) {
       var p = diamondPos(bp.decision), pulse = 0.5 + 0.5 * Math.sin(v.now * 5 + bp.index);
-      var r = bp.pulse ? 26 + pulse * 7 : 26;
-      if (bp.pulse || bp.hint) { ctx.globalAlpha = 0.25 + 0.25 * pulse; ctx.fillStyle = bp.hint ? C.green : C.amber; diamond(ctx, p.x, p.y, r + 16); ctx.fill(); ctx.globalAlpha = 1; }
+      // one highlight style for "look here" (guide, hint, open): a pulsing white halo
+      var r = bp.glow ? 26 + pulse * 7 : 26;
+      if (bp.glow) { ctx.globalAlpha = 0.35 + 0.35 * pulse; ctx.strokeStyle = C.white; ctx.lineWidth = 6; diamond(ctx, p.x, p.y, r + 14); ctx.stroke(); ctx.globalAlpha = 1; }
       // states: amber = untouched, white with a dot = changed but not run yet, green tick = BUILD PASSED,
       // red cross badge = a change here already failed (whole diamond red when nothing is left to try)
       var fill = bp.passed ? C.green : (bp.pending ? C.white : (bp.exhausted ? '#7a2b33' : C.amber));
       ctx.fillStyle = fill; diamond(ctx, p.x, p.y, r); ctx.fill();
-      ctx.strokeStyle = bp.selected ? C.white : '#1b1d20'; ctx.lineWidth = bp.selected ? 6 : 4; diamond(ctx, p.x, p.y, r); ctx.stroke();
+      ctx.strokeStyle = '#1b1d20'; ctx.lineWidth = 4; diamond(ctx, p.x, p.y, r); ctx.stroke();
       if (bp.passed) { ctx.strokeStyle = '#0d3b1d'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(p.x - 11, p.y); ctx.lineTo(p.x - 3, p.y + 9); ctx.lineTo(p.x + 12, p.y - 9); ctx.stroke(); }
       else if (bp.pending) { ctx.fillStyle = C.blueDark; ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI * 2); ctx.fill(); }
       if (bp.failed && !bp.passed) {
@@ -438,31 +499,39 @@
 
   function drawTiles(ctx, v) {
     if (!v.tiles) return;
-    var rects = tileRects(v.tiles.options.length, v.tiles.top), band = tileBand(v.tiles.top);
-    ctx.fillStyle = 'rgba(10,11,13,0.72)'; ctx.fillRect(L.arena.x, band.y - 8, L.arena.w, band.h + 16);
-    if (v.tiles.question) text(ctx, v.tiles.question, L.arena.x + L.arena.w / 2, band.y + TILE.q / 2 - 2, 42, C.amber, 'center', SANS, '800');
+    var P = v.tiles.panel, rects = tileRects(v.tiles.options.length, P), t = LAYOUTS[P.kind];
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 24;
+    rr(ctx, P.x, P.y, P.w, P.h, 20); ctx.fillStyle = 'rgba(16,17,20,0.94)'; ctx.fill(); ctx.restore();
+    rr(ctx, P.x, P.y, P.w, P.h, 20); ctx.strokeStyle = C.amber; ctx.lineWidth = 3; ctx.stroke();
+    if (v.tiles.question) {
+      var qs = 36; ctx.font = '800 ' + qs + 'px ' + SANS;
+      while (qs > 22 && ctx.measureText(v.tiles.question).width > P.w - 2 * t.pad) { qs -= 2; ctx.font = '800 ' + qs + 'px ' + SANS; }
+      text(ctx, v.tiles.question, P.x + P.w / 2, P.y + t.pad + t.q / 2 - 4, qs, C.amber, 'center', SANS, '800');
+    }
     v.tiles.options.forEach(function (o, i) {
       var r = rects[i], isDefault = i === v.tiles.defaultIndex, chosen = i === v.tiles.chosen && !isDefault;
-      var tried = v.tiles.tried && v.tiles.tried.indexOf(i) >= 0;
+      var tried = v.tiles.tried && v.tiles.tried.indexOf(i) >= 0, wide = r.w > r.h * 2;
       ctx.save(); if (tried) ctx.globalAlpha = 0.45;
-      rr(ctx, r.x, r.y, r.w, r.h, 22);
+      rr(ctx, r.x, r.y, r.w, r.h, 16);
       ctx.fillStyle = chosen ? '#16402a' : C.panel2; ctx.fill();
-      ctx.lineWidth = chosen ? 8 : 4; ctx.strokeStyle = chosen ? C.green : (isDefault ? '#9aa0a8' : (tried ? C.red : C.amber));
-      if (isDefault) ctx.setLineDash([14, 10]);
+      ctx.lineWidth = chosen ? 7 : 4; ctx.strokeStyle = chosen ? C.green : (isDefault ? '#9aa0a8' : (tried ? C.red : C.amber));
+      if (isDefault) ctx.setLineDash([12, 9]);
       ctx.stroke(); ctx.setLineDash([]);
-      icon(ctx, o.icon, r.x + r.w / 2, r.y + 76, 100);
-      text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 36, 42, C.text, 'center', SANS, '800');
+      if (wide) { icon(ctx, o.icon, r.x + 56, r.y + r.h / 2, 64); text(ctx, o.label, r.x + 112, r.y + r.h / 2 + 2, 36, C.text, 'left', SANS, '800'); }
+      else { icon(ctx, o.icon, r.x + r.w / 2, r.y + 58, 70); text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 26, 34, C.text, 'center', SANS, '800'); }
       ctx.restore();
-      if (isDefault) { // the call the team made: labelled, not greyed out
-        rr(ctx, r.x + 14, r.y + 12, 118, 34, 10); ctx.fillStyle = '#3a3d42'; ctx.fill();
-        text(ctx, 'CURRENT', r.x + 73, r.y + 30, 20, C.text, 'center', MONO, '800');
+      if (isDefault) { // the call the team made: labelled, not greyed out (top-right on wide tiles)
+        var tgx = wide ? r.x + r.w - 100 : r.x + 8;
+        rr(ctx, tgx, r.y + 6, 92, 24, 7); ctx.fillStyle = '#3a3d42'; ctx.fill();
+        text(ctx, 'CURRENT', tgx + 46, r.y + 19, 15, C.text, 'center', MONO, '800');
       }
       if (tried) {
-        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(r.x + r.w - 34, r.y + 34, 22, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = C.white; ctx.lineWidth = 6; ctx.beginPath();
-        ctx.moveTo(r.x + r.w - 43, r.y + 25); ctx.lineTo(r.x + r.w - 25, r.y + 43); ctx.moveTo(r.x + r.w - 25, r.y + 25); ctx.lineTo(r.x + r.w - 43, r.y + 43); ctx.stroke();
+        var bx = r.x + r.w - 22, by = r.y + 22;
+        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(bx, by, 17, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = C.white; ctx.lineWidth = 5; ctx.beginPath();
+        ctx.moveTo(bx - 7, by - 7); ctx.lineTo(bx + 7, by + 7); ctx.moveTo(bx + 7, by - 7); ctx.lineTo(bx - 7, by + 7); ctx.stroke();
       }
-      if (v.tiles.hint === i) { ctx.strokeStyle = 'rgba(79,214,122,' + (0.5 + 0.5 * Math.sin(v.now * 6)) + ')'; ctx.lineWidth = 6; rr(ctx, r.x - 10, r.y - 10, r.w + 20, r.h + 20, 28); ctx.stroke(); }
+      if (v.tiles.hint === i) { ctx.strokeStyle = 'rgba(255,197,66,' + (0.5 + 0.5 * Math.sin(v.now * 6)) + ')'; ctx.lineWidth = 6; rr(ctx, r.x - 8, r.y - 8, r.w + 16, r.h + 16, 22); ctx.stroke(); }
     });
   }
 
@@ -481,7 +550,11 @@
     ctx.fillStyle = dark; ctx.fillRect(a.x, y, a.w, h);
     ctx.fillStyle = color; ctx.fillRect(a.x, y, 14, h); ctx.fillRect(a.x, y, a.w, 6); ctx.fillRect(a.x, y + h - 6, a.w, 6);
     text(ctx, msg, a.x + a.w / 2, y + (sub || why ? 66 : h / 2), 76, C.white, 'center', MONO, '800');
-    if (why) { ctx.globalAlpha = Math.min(1, Math.max(0, (k - 0.35) * 3)); text(ctx, why, a.x + a.w / 2, y + 140, 36, C.white, 'center', SANS, '700'); ctx.globalAlpha = Math.min(1, k * 4); }
+    if (why) {   // the reason, as big as fits on one line
+      var ws = 48; ctx.font = '700 ' + ws + 'px ' + SANS;
+      while (ws > 28 && ctx.measureText(why).width > a.w - 80) { ws -= 2; ctx.font = '700 ' + ws + 'px ' + SANS; }
+      ctx.globalAlpha = Math.min(1, Math.max(0, (k - 0.25) * 3)); text(ctx, why, a.x + a.w / 2, y + 150, ws, '#ffd9dc', 'center', SANS, '700'); ctx.globalAlpha = Math.min(1, k * 4);
+    }
     if (sub) text(ctx, sub, a.x + a.w / 2, y + (why ? 206 : 128), 30, 'rgba(255,255,255,0.75)', 'center', MONO, '600');
     ctx.restore();
   }
@@ -501,12 +574,6 @@
       ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.stroke();
       text(ctx, it.text, ix, iy + 36, 40, col, 'center', SANS, '800');
     }
-    if (v.ghost && !v.banner) {
-      rr(ctx, a.x + 20, a.y + a.h - 70, 430, 50, 12); ctx.fillStyle = 'rgba(10,11,13,0.8)'; ctx.fill();
-      ctx.setLineDash([8, 7]); ctx.strokeStyle = C.white; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(a.x + 50, a.y + a.h - 45, 14, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-      text(ctx, '= where they were last run', a.x + 76, a.y + a.h - 44, 24, C.text, 'left', SANS, '700');
-    }
     if (v.speedLabel) {
       rr(ctx, a.x + a.w - 250, a.y + 16, 230, 54, 10); ctx.fillStyle = v.slowmo ? 'rgba(255,197,66,0.9)' : 'rgba(56,182,255,0.25)'; ctx.fill();
       text(ctx, v.speedLabel, a.x + a.w - 135, a.y + 44, 30, v.slowmo ? '#1b1300' : C.text, 'center', MONO, '800');
@@ -515,64 +582,32 @@
       var b = v.banner;
       if (b.kind === 'crash') banner(ctx, '✖ ' + b.text, C.red, 'rgba(90,14,22,0.94)', b.sub, b.k);
       if (b.kind === 'failed') banner(ctx, '✖ Tests failed', C.red, 'rgba(90,14,22,0.94)', b.sub, b.k, b.why);
-      if (b.kind === 'passed') {
-        ctx.save(); ctx.globalAlpha = Math.max(0, 0.45 - b.k * 0.6); ctx.fillStyle = C.green; ctx.fillRect(0, 0, W, H); ctx.restore();
-        banner(ctx, '✔ BUILD PASSED', C.green, 'rgba(12,58,30,0.95)', b.sub, b.k, b.why);
-      }
     }
   }
 
-  function drawTitle(ctx, v) {
-    ctx.fillStyle = 'rgba(16,17,19,0.82)'; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = C.amber; diamond(ctx, W / 2, 250, 70); ctx.fill();
-    text(ctx, 'BREAKPOINT', W / 2, 420, 150, C.text, 'center', MONO, '800');
-    text(ctx, 'Debug the throw', W / 2, 525, 56, C.blue, 'center', SANS, '700');
-    var pulse = 0.5 + 0.5 * Math.sin(v.now * 4);
-    rr(ctx, startBtn.x, startBtn.y, startBtn.w, startBtn.h, 26); ctx.fillStyle = C.green; ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,' + (0.3 + 0.5 * pulse) + ')'; ctx.lineWidth = 6; ctx.stroke();
-    text(ctx, '▶  PLAY', W / 2, startBtn.y + startBtn.h / 2 + 4, 64, '#0c2a16', 'center', MONO, '800');
-    // the whole rule set, as three pictures: crash -> diamond -> pass
-    var y = 900;
-    text(ctx, '✖', W / 2 - 300, y, 64, C.red, 'center', SANS, '900');
-    text(ctx, '→', W / 2 - 150, y, 54, C.muted, 'center', SANS, '700');
-    ctx.fillStyle = C.amber; diamond(ctx, W / 2, y, 32); ctx.fill();
-    text(ctx, '→', W / 2 + 150, y, 54, C.muted, 'center', SANS, '700');
-    text(ctx, '✔', W / 2 + 300, y, 64, C.green, 'center', SANS, '900');
-  }
-
-  function drawResults(ctx, v) {
-    var r = v.results;
-    ctx.fillStyle = 'rgba(16,17,19,0.9)'; ctx.fillRect(0, 0, W, H);
-    text(ctx, r.fixed === r.total ? '✔ ALL TESTS PASS' : r.fixed + ' / ' + r.total + ' FIXED', W / 2, 230, 110, r.fixed === r.total ? C.green : C.amber, 'center', MONO, '800');
-    var secs = Math.round(r.time);
-    var cols = [['⏱', Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0')], ['▶', String(r.runs)], ['◆', r.fixed + '/' + r.total]];
-    cols.forEach(function (c, i) {
-      var x = W / 2 + (i - 1) * 420;
-      rr(ctx, x - 180, 360, 360, 300, 24); ctx.fillStyle = C.panel2; ctx.fill();
-      text(ctx, c[0], x, 450, 72, i === 1 ? C.green : (i === 2 ? C.amber : C.text), 'center', SANS, '800');
-      text(ctx, c[1], x, 570, 96, C.text, 'center', MONO, '800');
-    });
-    rr(ctx, againBtn.x, againBtn.y, againBtn.w, againBtn.h, 24); ctx.fillStyle = C.green; ctx.fill();
-    text(ctx, '↺  AGAIN', W / 2, againBtn.y + againBtn.h / 2 + 4, 56, '#0c2a16', 'center', MONO, '800');
-  }
-
   function draw(ctx, v) {
+    var SC = BP.screens;
     ctx.setTransform(v.scale || 1, 0, 0, v.scale || 1, 0, 0);
     ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+    if (v.screen === 'results' || v.screen === 'board') { SC.drawResults(ctx, v); if (v.op) SC.drawOperator(ctx, v.op, v.now); return; }
     drawTopBar(ctx, v);
     drawArenaFloor(ctx, v);
     if (v.run) drawFight(ctx, v);
+    drawNumbers(ctx, v);
     drawWatches(ctx, v);
     drawTimeline(ctx, v);
     drawTiles(ctx, v);
     drawOverlays(ctx, v);
+    if (v.freeze) SC.drawFreeze(ctx, v);
     drawPointer(ctx, v.pointer, v.now);
-    if (v.screen === 'title') drawTitle(ctx, v);
-    if (v.screen === 'results') drawResults(ctx, v);
+    if (v.screen === 'title') SC.drawTitle(ctx, v);   // under the demo's big moments, so they still read
+    if (v.call) SC.drawCall(ctx, v.call, v.now);
+    if (v.card) SC.drawCard(ctx, v.card, v.now);
+    if (v.op) SC.drawOperator(ctx, v.op, v.now);
   }
 
   var api = { W: W, H: H, C: C, L: L, draw: draw, frameAt: frameAt, tx: tx, tFromX: tFromX, diamondPos: diamondPos,
-    tileRects: tileRects, tileBand: tileBand, tilesTopFor: tilesTopFor, inRect: inRect, startBtn: startBtn, againBtn: againBtn };
+    tileRects: tileRects, tilePanel: tilePanel, unitBoxes: unitBoxes, panelSize: panelSize, inRect: inRect, rr: rr, text: text, diamond: diamond, unitDisc: unitDisc, glyph: glyph, wx: wx, wy: wy, MONO: MONO, SANS: SANS };
   BP.render = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

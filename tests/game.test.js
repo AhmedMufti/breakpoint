@@ -5,11 +5,11 @@ const { load } = require('../tools/harness.js');
 
 function until(h, pred, maxMs) { for (let t = 0; t < (maxMs || 30000) && !pred(); t += 16) h.step(16); assert.ok(pred(), 'timed out'); }
 
-test('a whole session plays end to end in the real page: fail once, then fix all three fights', () => {
+test('a whole session plays end to end in the real page: fail once, then fix both fights (2 per session by default)', () => {
   const h = load();
   const g = h.game;
   h.tap(960, 700);
-  for (let f = 0; f < 3; f++) {
+  for (let f = 0; f < 2; f++) {
     until(h, () => g.state === 'debug');
     const sol = g.fc.sol;
     if (f === 0) { // a losing change first: Tests failed, rewind, paused again
@@ -25,12 +25,14 @@ test('a whole session plays end to end in the real page: fail once, then fix all
     g.tapTile(win.option);
     assert.ok(g.view().runReady, 'Run lights up after one change');
     g.tapRun();
-    assert.strictEqual(g.state, 'replay');
+    assert.strictEqual(g.state, 'call', 'RUN first flashes THE CALL');
     until(h, () => g.state === 'passed');
+    g.pointerDown({ x: 960, y: 540 }); h.step(100);
+    if (f === 0) { assert.strictEqual(g.state, 'passed', 'the result card cannot be skipped in the first moment'); }
   }
   until(h, () => g.state === 'results');
   const v = g.view();
-  assert.deepStrictEqual([v.results.fixed, v.results.total, v.results.runs], [3, 3, 4]);
+  assert.deepStrictEqual([v.results.fixed, v.results.total, v.results.runs], [2, 2, 3]);
   assert.deepStrictEqual(h.errors, []);
 });
 
@@ -89,7 +91,7 @@ test('breakpoint marks: white while pending, red cross after a fail, green tick 
   until(h, () => g.state === 'passed');
   const v = g.view();
   assert.ok(v.breakpoints[win.decisionIndex].passed);
-  assert.ok(v.banner.why && v.banner.why.length > 10, 'BUILD PASSED explains why it worked');
+  assert.ok(v.card.why && v.card.why.length > 10, 'BUILD PASSED explains why it worked');
 });
 
 test('mashers get help and the booth still resets: 8 taps without Run light the hint, idle reset fires, drag is cleared', () => {
@@ -136,4 +138,40 @@ test('verify gate: every losing edit needs a failWhy line', () => {
   const s = solver.solve(copy);
   assert.ok(!s.ok && s.problems.some(p => /failWhy/.test(p)), 'missing failWhy is caught');
   assert.ok(solver.gates(fights).ok, 'the shipped fights all have one');
+});
+
+test('option tiles never cover a unit at any breakpoint of any fight', () => {
+  const h = load();
+  const R = h.BP.render, sim = h.BP.sim;
+  for (const f of h.BP.fights) {
+    const base = sim.run(f, {});
+    f.decisions.forEach((d, di) => {
+      const fr = R.frameAt(base, d.at);
+      const p = R.tilePanel(fr, base.units, d.options.length, [], []);
+      const hit = R.unitBoxes(fr, base.units).filter(b => !(b.x1 <= p.x || b.x0 >= p.x + p.w || b.y1 <= p.y || b.y0 >= p.y + p.h));
+      assert.strictEqual(hit.length, 0, f.id + ' breakpoint ' + (di + 1) + ' tiles cover ' + hit.map(b => base.units[b.k].id).join(','));
+    });
+  }
+});
+
+test('RUN flashes THE CALL, then a winning replay freezes on the moment it paid off and shows BEFORE -> NOW', () => {
+  const h = load();
+  const BP = h.BP, f1 = BP.fights[0];
+  const g = BP.createGame({ fights: [f1], sessionFights: 1 });
+  const tick = (pred) => { for (let i = 0; i < 6000 && !pred(); i++) g.update(1 / 60); assert.ok(pred(), 'timed out'); };
+  g.startSession(); tick(() => g.state === 'debug');
+  const w = g.fc.sol.wins[0];
+  g.chooseOption(w.decisionIndex, w.option); g.run();
+  assert.strictEqual(g.state, 'call');
+  assert.strictEqual(g.view().call.text, 'HIT THEIR HEALER');
+  tick(() => g.state === 'replay');
+  tick(() => g.fc.freezeT > 0);
+  const t0 = g.fc.t, fz = g.view().freeze;
+  assert.match(fz.caption, /Their Healer down at 2\.\ds/);
+  g.update(0.2); assert.strictEqual(g.fc.t, t0, 'time holds still during the freeze');
+  tick(() => g.state === 'passed');
+  const c = g.view().card;
+  assert.strictEqual(c.before, 0); assert.ok(c.now >= 3 && c.why);
+  const f2 = BP.fights[1], m = BP.momentOf(BP.sim.run(f2, {}), BP.sim.run(f2, { go: 1 }), 2.0);
+  assert.match(m.caption, /^Blast dodged/, 'fight 2\'s payoff is the dodged blast');
 });

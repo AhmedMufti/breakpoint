@@ -1,25 +1,57 @@
-/* BREAKPOINT - game flow: title -> fight plays -> crash banner -> debugger pause -> pick one change ->
- * Run (2x replay, slow-mo at the change, ghost of the old timeline) -> BUILD PASSED / Tests failed.
- * Three fights per session, then results. All time comes in through update(dtSeconds). */
+/* BREAKPOINT - game flow: attract (a bot fixes a fight) -> fight plays -> crash banner -> debugger pause ->
+ * pick one change -> RUN: THE CALL flashes -> 2x replay, slow-mo at the change, freeze on the moment it
+ * paid off -> result card (BEFORE x/5 -> NOW y/5) or Tests failed + reason + rewind -> results, initials,
+ * leaderboard. A session is 1-3 fights (operator setting). All time comes in through update(dtSeconds). */
 (function (root) {
   'use strict';
   var BP = root.BP = root.BP || {};
   var sim = BP.sim, solver = BP.solver, R = BP.render;
 
-  var T = { crash: 1.9, passed: 3.4, failed: 2.8, rewind: 0.6, idleReset: 60, resultsReset: 40 };
+  var T = { crash: 1.9, call: 1.15, passed: 5.6, passedSkip: 1.4, failed: 2.8, failedSkip: 0.8, rewind: 0.6,
+    freeze: 0.6, idleReset: 60, resultsReset: 40 };
   var MASH_TAPS = 8;   // taps without a Run before the next breakpoint lights up as a hint
   var REPLAY_SPEED = 2, SLOWMO_SPEED = 0.35, SLOWMO_BEFORE = 0.3, SLOWMO_AFTER = 1.6;
+  var ROLE_NAME = { tank: 'Tank', fighter: 'Fighter', marksman: 'Marksman', mage: 'Mage', support: 'Healer' };
+  var LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  function callText(d, o) { return o.call || (d.label + ' ' + o.label).toUpperCase(); }
+
+  // The moment a winning change paid off, compared with the losing timeline: an enemy down sooner, one of
+  // ours still standing where they died before, or a blast that hit fewer of us. Earliest one after the edit.
+  function momentOf(base, cur, after) {
+    var best = null;
+    function consider(t, caption, unit, area) { if (t > after && (!best || t < best.t)) best = { t: t, caption: caption, unit: unit, area: area || null }; }
+    function hits(run, t) {
+      return run.events.filter(function (e) { return e.type === 'blast-hit' && Math.abs(e.t - t) < 1e-6 && run.units[e.to].team === 'blue'; }).length;
+    }
+    cur.events.forEach(function (e) {
+      if (e.type !== 'blast') return;
+      base.events.forEach(function (b) {
+        if (b.type !== 'blast' || b.from !== e.from || Math.abs(b.t - e.t) > 0.05) return;
+        var hb = hits(base, b.t), hc = hits(cur, e.t);
+        if (hb >= 2 && hc < hb) consider(e.t, 'Blast dodged: it hit ' + hc + ' of us, not ' + hb, -1, { x: e.x, y: e.y, r: e.r });
+      });
+    });
+    cur.units.forEach(function (u, k) {
+      var bd = base.units[k].deathT, cd = u.deathT, name = ROLE_NAME[u.role];
+      if (u.team === 'red' && cd >= 0 && (bd < 0 || cd < bd - 0.05)) consider(cd, 'Their ' + name + ' down at ' + cd.toFixed(1) + 's', k);
+      if (u.team === 'blue' && bd >= 0 && (cd < 0 || cd > bd + 0.3)) consider(bd, 'Our ' + name + ' still alive at ' + bd.toFixed(1) + 's', k);
+    });
+    return best;
+  }
 
   function createGame(opts) {
     opts = opts || {};
-    var fights = opts.fights || BP.fights || [];
-    var audio = opts.audio || null;
+    var allFights = opts.fights || BP.fights || [];
+    var audio = opts.audio || null, demo = !!opts.demo;
+    var booth = demo ? null : (opts.booth || (BP.booth ? BP.booth.createBooth(opts.store) : null));
     var g = {
-      screen: 'title', state: 'title', now: 0, idle: 0,
-      session: null, fc: null, tilesFor: -1, tilesTop: false, stateT: 0, dragging: false, menuRun: null, menuT: 0
+      screen: 'title', state: 'title', now: 0, idle: 0, demo: demo, booth: booth,
+      session: null, fc: null, tilesFor: -1, tilesPanel: null, stateT: 0, dragging: false,
+      attract: null, bot: null, botPointer: null, entry: null, lastScore: null, op: null, cornerTaps: []
     };
 
-    function sfx(name) { if (audio) try { audio.play(name); } catch (e) { /* sound is optional */ } }
+    function sfx(name) { if (audio && !demo) try { audio.play(name); } catch (e) { /* sound is optional */ } }
 
     function unitIndex(run, id) { for (var k = 0; k < run.units.length; k++) if (run.units[k].id === id) return k; return -1; }
     function highlightFor(fc, d) {
@@ -28,23 +60,32 @@
       if (d.unit === 'blue' || d.unit === 'red') return fc.base.units.filter(function (u) { return u.team === d.unit; }).map(function (u) { return u.i; });
       var k = unitIndex(fc.base, d.unit); return k >= 0 ? [k] : [];
     }
+    function sessionLength() {
+      var n = opts.sessionFights || (booth ? booth.sessionFights() : allFights.length);
+      return Math.max(1, Math.min(allFights.length, n));
+    }
 
     function startSession() {
-      g.session = { index: 0, runs: 0, time: 0, fixed: 0, perFight: [] };
+      g.attract = null; g.bot = null; g.entry = null; g.lastScore = null;
+      g.session = { index: 0, runs: 0, time: 0, fixed: 0, perFight: [], fights: allFights.slice(0, sessionLength()) };
       startFight(0); sfx('start');
     }
 
     function startFight(i) {
-      var fight = fights[i];
-      var base = sim.run(fight, {});
-      g.fc = { fight: fight, base: base, sol: solver.solve(fight), edit: null, tried: {}, cur: null, t: 0,
-        failedRuns: 0, runs: 0, tapped: false, rewindFrom: 0, lastEdit: null, lastFailed: -1, taps: 0, mashHint: false };
+      var fight = g.session.fights[i];
+      var base = sim.run(fight, {}), sol = solver.solve(fight);
+      g.fc = { fight: fight, base: base, sol: sol, edit: null, tried: {}, cur: null, t: 0,
+        failedRuns: 0, runs: 0, tapped: false, rewindFrom: 0, lastEdit: null, lastFailed: -1, taps: 0, mashHint: false,
+        moment: null, momentDone: false, freezeT: 0, card: null, coachKey: booth ? booth.coachPick(fight.id, sol.wins) : null };
       g.session.index = i;
-      g.tilesFor = -1;
+      g.tilesFor = -1; g.botPointer = null;
       setState('intro');
     }
 
-    function setState(s) { g.state = s; g.screen = s === 'title' || s === 'results' ? s : 'play'; g.stateT = 0; }
+    function setState(s) {
+      g.state = s; g.stateT = 0;
+      g.screen = s === 'title' || s === 'results' || s === 'board' ? s : 'play';
+    }
 
     function editKey(e) { return e.decision + ':' + e.option; }
     function triedOpt(fc, d, oi) { return !!fc.tried[d.id + ':' + oi]; }
@@ -52,13 +93,13 @@
       var d = fc.fight.decisions[di];
       return d.options.some(function (o, oi) { return oi !== (d.default || 0) && !triedOpt(fc, d, oi); });
     }
-    // Where the guidance points: the hinted fix once hints are on, else the next breakpoint with untried changes.
+    // Where the guidance points: the hinted fix once hints are on; else the breakpoint that just failed while it
+    // still has untried options; else the next breakpoint with untried changes.
     function hintDecision(fc) {
       return (fc.failedRuns >= 2 || fc.mashHint) && fc.sol.wins.length ? fc.sol.wins[0].decisionIndex : -1;
     }
     function guideDecision(fc) {
       var h = hintDecision(fc); if (h >= 0) return h;
-      // stay on the breakpoint that just failed while it still has options left; only then move on
       if (fc.lastFailed >= 0 && untried(fc, fc.lastFailed)) return fc.lastFailed;
       var n = fc.fight.decisions.length, start = fc.lastFailed >= 0 ? fc.lastFailed + 1 : 0;
       for (var k = 0; k < n; k++) { var i = (start + k) % n; if (untried(fc, i)) return i; }
@@ -68,6 +109,17 @@
     function enterDebug() {
       var fc = g.fc; fc.cur = null; fc.t = fc.fight.decisions[guideDecision(fc)].at; fc.taps = 0; g.tilesFor = -1;
       setState('debug');
+    }
+
+    function openTiles(di) {
+      var fc = g.fc, d = fc.fight.decisions[di];
+      g.tilesFor = di; fc.tapped = true; fc.t = d.at; sfx('tap');
+      var fr = R.frameAt(fc.base, fc.t), told = [];
+      (fc.fight.tells || []).forEach(function (tl) {
+        var k = unitIndex(fc.base, tl.unit); if (k < 0) return;
+        told.push(k); if (fr[k].target >= 0) told.push(fr[k].target);
+      });
+      g.tilesPanel = R.tilePanel(fr, fc.base.units, d.options.length, highlightFor(fc, d), told);
     }
 
     function chooseOption(di, oi) {
@@ -84,8 +136,10 @@
       fc.cur = sim.run(fc.fight, e);
       fc.t = 0; fc.runs++; g.session.runs++; fc.taps = 0;
       fc.tried[editKey(fc.edit)] = true; fc.lastEdit = fc.edit;
+      fc.moment = fc.cur.winner === 'blue' ? momentOf(fc.base, fc.cur, fc.edit.at) : null;
+      fc.momentDone = false; fc.freezeT = 0;
       g.tilesFor = -1;
-      setState('replay'); sfx('run');
+      setState('call'); sfx('call');
     }
 
     function rewind() {
@@ -93,12 +147,29 @@
       g.fc.cur = null; g.fc.t = 0; g.tilesFor = -1; setState('intro'); g.fc.replayingBase = true; sfx('pick');
     }
 
-    function finishFight(passed) {
+    function passed() {
+      var fc = g.fc, d = fc.fight.decisions[fc.edit.decisionIndex], o = d.options[fc.edit.option], key = editKey(fc.edit);
+      var stat = booth ? booth.recordFight(fc.fight.id, fc.runs, key) : null;
+      var coach = null;
+      if (fc.coachKey) {
+        var parts = fc.coachKey.split(':'), cd = fc.fight.decisions.filter(function (x) { return x.id === parts[0]; })[0];
+        var co = cd && cd.options[+parts[1]];
+        if (co) coach = { call: callText(cd, co), matched: fc.coachKey === key };
+      }
+      fc.card = { before: fc.base.margin.blueAlive, now: fc.cur.margin.blueAlive, why: o.why || null,
+        runs: fc.runs, stat: stat && stat.plays ? stat : null, coach: coach };
+      setState('passed'); sfx('cheer');
+    }
+
+    function finishFight() {
       var fc = g.fc;
-      g.session.perFight.push({ id: fc.fight.id, runs: fc.runs, fixed: passed, edit: fc.edit ? editKey(fc.edit) : null });
-      if (passed) g.session.fixed++;
-      if (g.session.index + 1 < fights.length) startFight(g.session.index + 1);
-      else setState('results');
+      g.session.perFight.push({ id: fc.fight.id, runs: fc.runs, fixed: true, edit: fc.edit ? editKey(fc.edit) : null });
+      g.session.fixed++;
+      if (g.session.index + 1 < g.session.fights.length) { startFight(g.session.index + 1); return; }
+      if (demo) { startSession(); return; }
+      var s = g.session, rank = booth ? booth.rankFor(s.runs, s.time, s.fights.length) : 0;
+      g.entry = rank ? { letters: [0, 0, 0], slot: 0, rank: rank } : null;
+      setState('results');
     }
 
     function speedNow(fc) {
@@ -107,17 +178,39 @@
       return fc.t >= at - SLOWMO_BEFORE && fc.t <= at + SLOWMO_AFTER ? SLOWMO_SPEED : REPLAY_SPEED;
     }
 
+    // ---------- attract: a bot fixes fights on a loop behind the title ----------
+    function attractStep(dt) {
+      if (!g.attract) {
+        g.attract = createGame({ fights: allFights, demo: true, sessionFights: allFights.length });
+        g.attract.startSession(); g.bot = { t: 0, step: 0 };
+      }
+      var dm = g.attract, b = g.bot;
+      dm.update(dt); dm.idle = 0;
+      if (dm.state !== 'debug') { b.t = 0; b.step = 0; dm.botPointer = null; return; }
+      b.t += dt;
+      var w = dm.fc.sol.wins[0], dd = dm.fc.fight.decisions[w.decisionIndex];
+      if (b.step === 0) {
+        dm.botPointer = R.diamondPos(dd);
+        if (b.t > 1.3) { dm.tapBreakpoint(w.decisionIndex); b.step = 1; b.t = 0; }
+      } else if (b.step === 1) {
+        var r = R.tileRects(dd.options.length, dm.tilesPanel)[w.option];
+        dm.botPointer = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+        if (b.t > 1.1) { dm.tapTile(w.option); b.step = 2; b.t = 0; }
+      } else if (b.step === 2) {
+        dm.botPointer = { x: R.L.run.x + R.L.run.w / 2, y: R.L.run.y + 20 };
+        if (b.t > 0.9) { dm.tapRun(); b.step = 3; dm.botPointer = null; }
+      }
+    }
+
     function update(dt) {
       dt = Math.min(dt, 0.1);
-      g.now += dt; g.stateT += dt; g.idle += dt;
+      g.now += dt;
+      if (g.op) return;   // the operator panel pauses the booth
+      g.stateT += dt; g.idle += dt;
       var fc = g.fc;
-      if (g.state === 'title') { // attract: the first fight plays quietly behind the title
-        if (!g.menuRun && fights[0]) g.menuRun = sim.run(fights[0], {});
-        if (g.menuRun) { g.menuT += dt; if (g.menuT > g.menuRun.endT + 1.5) g.menuT = 0; }
-        return;
-      }
-      if (g.state === 'results') { if (g.idle > T.resultsReset) reset(); return; }
-      if (g.state === 'debug' || g.state === 'crash') g.session.time += dt;
+      if (g.state === 'title') { if (!demo) attractStep(dt); return; }
+      if (g.state === 'results' || g.state === 'board') { if (g.idle > T.resultsReset) reset(); return; }
+      if (g.state === 'debug') g.session.time += dt;
       if (g.state === 'intro') {
         fc.t += dt * (fc.replayingBase ? REPLAY_SPEED : 1);
         if (fc.t >= fc.base.endT + 0.35) {
@@ -129,18 +222,25 @@
         if (g.stateT >= T.crash) enterDebug();
       } else if (g.state === 'debug') {
         if (g.idle > T.idleReset) reset();
+      } else if (g.state === 'call') {
+        if (g.stateT >= T.call) setState('replay');
       } else if (g.state === 'replay') {
-        fc.t += dt * speedNow(fc);
+        if (fc.freezeT > 0) { fc.freezeT = Math.max(0, fc.freezeT - dt); return; }
+        var next = fc.t + dt * speedNow(fc);
+        if (fc.moment && !fc.momentDone && next >= fc.moment.t) {   // freeze on the moment it paid off
+          fc.t = fc.moment.t; fc.momentDone = true; fc.freezeT = T.freeze; sfx('freeze'); return;
+        }
+        fc.t = next;
         if (fc.t >= fc.cur.endT + 0.35) {
           fc.t = fc.cur.endT;
-          if (fc.cur.winner === 'blue') { setState('passed'); sfx('pass'); }
-          else { // a failed change is spent: clear it so Run cannot replay it, and guide to the next breakpoint
+          if (fc.cur.winner === 'blue') passed();
+          else { // a failed change is spent: clear it so Run cannot replay it
             fc.failedRuns++; fc.rewindFrom = fc.t; fc.lastFailed = fc.edit.decisionIndex; fc.edit = null; fc.tapped = false;
             setState('failed'); sfx('fail');
           }
         }
       } else if (g.state === 'passed') {
-        if (g.stateT >= T.passed) finishFight(true);
+        if (g.stateT >= T.passed) finishFight();
       } else if (g.state === 'failed') {
         if (g.stateT >= T.failed) { // rewind animation back to the edited moment, then pause again
           var k = Math.min(1, (g.stateT - T.failed) / T.rewind);
@@ -158,31 +258,107 @@
       });
       return best;
     }
+    function hitList(list, p) { for (var i = 0; i < list.length; i++) if (R.inRect(p, list[i])) return list[i]; return null; }
+
+    // ---------- initials, leaderboard ----------
+    function initials() { return g.entry.letters.map(function (k) { return LETTERS[k]; }).join(''); }
+    function saveInitials() {
+      if (!g.entry || !booth) return;
+      var s = g.session;
+      g.lastScore = booth.addScore(initials(), s.runs, s.time, s.fights.length);
+      g.entry = null; setState('board');
+    }
+    function entryButton(b) {
+      if (b.id === 'done') { saveInitials(); return; }
+      var e = g.entry; e.slot = b.slot;
+      e.letters[b.slot] = (e.letters[b.slot] + (b.id === 'up' ? 1 : LETTERS.length - 1)) % LETTERS.length;
+      sfx('tap');
+    }
+
+    // ---------- operator panel (Shift+O, or 5 quick taps on the top-left logo) ----------
+    function opData() {
+      if (!g.op) return null;
+      var fights = allFights.map(function (f) {
+        var sol = solver.solve(f), pick = booth ? booth.coachPick(f.id, sol.wins) : null;
+        return { id: f.id, name: f.name, pick: pick, wins: sol.wins.map(function (w) {
+          var d = f.decisions[w.decisionIndex]; return { key: w.decision + ':' + w.option, call: callText(d, d.options[w.option]) };
+        }) };
+      });
+      return { stage: g.op.stage, entry: g.op.entry, bad: g.op.bad, note: g.op.note,
+        sessionFights: booth ? booth.sessionFights() : sessionLength(), fights: fights };
+    }
+    function openOperator() { if (!g.op) { g.op = { stage: 'pin', entry: '', bad: false, note: '' }; g.dragging = false; } }
+    function opButton(id) {
+      var op = g.op;
+      if (id === 'close') { g.op = null; g.idle = 0; return; }
+      if (op.stage === 'pin') {
+        if (/^k\d$/.test(id)) { if (op.entry.length < 6) op.entry += id.slice(1); op.bad = false; }
+        else if (id === 'clr') op.entry = '';
+        else if (id === 'ok') {
+          if (booth && booth.checkPin(op.entry)) { op.stage = 'menu'; op.note = ''; }
+          else { op.bad = true; op.entry = ''; }
+        }
+        return;
+      }
+      if (!booth) return;
+      var m;
+      if ((m = /^n(\d)$/.exec(id))) { booth.setSessionFights(+m[1]); op.note = 'Next session: ' + m[1] + ' fight' + (m[1] === '1' ? '' : 's'); }
+      else if ((m = /^coach\|([^|]+)\|(.+)$/.exec(id))) { booth.setCoachPick(m[1], m[2] === 'none' ? null : m[2]); op.note = 'Coach\'s call saved'; }
+      else if (id === 'clearBoard' || id === 'clearStats') {
+        var what = id === 'clearBoard' ? 'leaderboard' : 'booth stats';
+        if (op.confirm === id) { booth[id](); op.note = 'Cleared the ' + what; op.confirm = null; }
+        else { op.confirm = id; op.note = 'Tap again to clear the ' + what; }
+        return;
+      }
+      op.confirm = null;
+    }
+    function key(k, shift) {
+      g.idle = 0;
+      if ((k === 'O' || k === 'o') && shift) { openOperator(); return; }
+      if (g.op) {
+        if (k === 'Escape') opButton('close');
+        else if (g.op.stage === 'pin' && /^\d$/.test(k)) opButton('k' + k);
+        else if (g.op.stage === 'pin' && k === 'Backspace') g.op.entry = g.op.entry.slice(0, -1);
+        else if (g.op.stage === 'pin' && k === 'Enter') opButton('ok');
+        return;
+      }
+      if (k === 'Escape') { reset(); return; }
+      if (g.state === 'results' && g.entry) {
+        var e = g.entry;
+        if (/^[a-zA-Z]$/.test(k)) { e.letters[e.slot] = LETTERS.indexOf(k.toUpperCase()); e.slot = Math.min(2, e.slot + 1); }
+        else if (k === 'Backspace') e.slot = Math.max(0, e.slot - 1);
+        else if (k === 'Enter') saveInitials();
+      }
+    }
 
     function pointerDown(p) {
       g.idle = 0;
       if (audio && audio.unlock) audio.unlock();
+      if (g.op) { var ob = hitList(BP.screens.opButtons(opData()), p); if (ob) opButton(ob.id); return; }
+      if (p.x < 180 && p.y < 76) {   // hidden operator gesture: 5 taps on the logo within 3 s
+        g.cornerTaps = g.cornerTaps.filter(function (t) { return g.now - t < 3; }); g.cornerTaps.push(g.now);
+        if (g.cornerTaps.length >= 5) { g.cornerTaps = []; openOperator(); return; }
+      }
       if (g.state === 'title') { startSession(); return; }   // any tap starts: booth players do not aim
-      if (g.state === 'results') { if (R.inRect(p, R.againBtn)) reset(); return; }
+      if (g.state === 'results') {
+        if (g.entry) { var eb = hitList(BP.screens.initialsButtons(), p); if (eb) entryButton(eb); return; }
+        if (R.inRect(p, BP.screens.boardBtn)) setState('board');
+        else if (R.inRect(p, BP.screens.againBtn)) reset();
+        return;
+      }
+      if (g.state === 'board') { if (R.inRect(p, BP.screens.boardAgainBtn)) reset(); return; }
       var fc = g.fc;
       if (g.state === 'crash') { enterDebug(); return; }
+      if (g.state === 'passed') { if (g.stateT > T.passedSkip) finishFight(); return; }
+      if (g.state === 'failed') { if (g.stateT > T.failedSkip && g.stateT < T.failed) g.stateT = T.failed; return; }
       if (g.state !== 'debug') return;
       if (++fc.taps >= MASH_TAPS && !fc.mashHint) { fc.mashHint = true; fc.tapped = false; }
       if (g.tilesFor >= 0) {
-        var d = fc.fight.decisions[g.tilesFor], rects = R.tileRects(d.options.length, g.tilesTop);
+        var d = fc.fight.decisions[g.tilesFor], rects = R.tileRects(d.options.length, g.tilesPanel);
         for (var i = 0; i < rects.length; i++) if (R.inRect(p, rects[i])) { chooseOption(g.tilesFor, i); return; }
       }
       var di = hitDiamond(p);
-      if (di >= 0) {
-        g.tilesFor = di; fc.tapped = true; fc.t = fc.fight.decisions[di].at; sfx('tap');
-        var fr = R.frameAt(fc.base, fc.t), told = [];
-        (fc.fight.tells || []).forEach(function (tl) {
-          var k = unitIndex(fc.base, tl.unit); if (k < 0) return;
-          told.push(k); if (fr[k].target >= 0) told.push(fr[k].target);
-        });
-        g.tilesTop = R.tilesTopFor(fr, highlightFor(fc, fc.fight.decisions[di]), fc.base.units, told);
-        return;
-      }
+      if (di >= 0) { openTiles(di); return; }
       if (R.inRect(p, R.L.run)) { run(); return; }
       if (R.inRect(p, R.L.rewind)) { rewind(); return; }
       var tr = R.L.track;
@@ -191,25 +367,21 @@
       }
       g.tilesFor = -1;
     }
-    function pointerMove(p) { if (g.dragging && g.state === 'debug') { g.idle = 0; g.fc.t = Math.min(g.fc.base.endT, R.tFromX(p.x)); } }
+    function pointerMove(p) { if (g.dragging && g.state === 'debug' && !g.op) { g.idle = 0; g.fc.t = Math.min(g.fc.base.endT, R.tFromX(p.x)); } }
     function pointerUp() { g.dragging = false; }
 
-    function reset() { g.session = null; g.fc = null; g.tilesFor = -1; g.menuT = 0; g.idle = 0; g.dragging = false; setState('title'); }
+    function reset() {
+      g.session = null; g.fc = null; g.tilesFor = -1; g.idle = 0; g.dragging = false; g.entry = null;
+      g.attract = null; g.bot = null; setState('title');
+    }
 
     // Build the plain view object the renderer draws.
-    function view() {
+    function playView() {
       var v = { now: g.now, screen: g.screen };
-      if (g.state === 'title') {
-        v.fight = fights[0]; v.run = g.menuRun; v.t = g.menuT; return v;
-      }
-      if (g.state === 'results') {
-        var s = g.session;
-        v.results = { fixed: s.fixed, total: fights.length, runs: s.runs, time: s.time };
-        return v;
-      }
       var fc = g.fc, d = fc.fight.decisions;
       v.fight = fc.fight;
-      v.session = { time: g.session.time, runs: g.session.runs, fixed: g.session.fixed, total: fights.length, index: g.session.index };
+      v.session = { time: g.session.time, runs: g.session.runs, fixed: g.session.fixed, total: g.session.fights.length,
+        index: g.session.index, clock: g.state === 'debug' };
       v.run = fc.cur || fc.base; v.t = fc.t;
       var debugging = g.state === 'debug';
       var hint = hintDecision(fc), guide = guideDecision(fc);
@@ -218,16 +390,21 @@
         var failed = 0;
         dd.options.forEach(function (o, oi) { if (oi !== (dd.default || 0) && triedOpt(fc, dd, oi) && !(passedNow && fc.edit && fc.edit.decision === dd.id && fc.edit.option === oi)) failed++; });
         var mine = !!(fc.edit && fc.edit.decision === dd.id);
-        return { decision: dd, index: i, pulse: debugging && !fc.edit && guide === i, selected: g.tilesFor === i,
-          pending: mine && !passedNow, passed: mine && passedNow, failed: failed, exhausted: !untried(fc, i), hint: hint === i };
+        return { decision: dd, index: i, glow: debugging && (g.tilesFor >= 0 ? g.tilesFor === i : ((!fc.edit && guide === i) || hint === i)),
+          hint: hint === i, pending: mine && !passedNow, passed: mine && passedNow, failed: failed, exhausted: !untried(fc, i) };
       });
-      if (g.state === 'replay' || g.state === 'passed' || g.state === 'failed') {
-        v.ghost = fc.base;
+      if (g.state === 'call' || g.state === 'replay' || g.state === 'passed' || g.state === 'failed') {
+        v.oldEnd = fc.base.endT;   // the only trace of the old timeline: where it crashed
         v.trackColor = g.state === 'passed' ? R.C.greenDark : '#1f4f6e';
-        var slow = g.state === 'replay' && speedNow(fc) === SLOWMO_SPEED;
-        v.speedLabel = g.state === 'replay' ? (slow ? 'SLOW-MO' : '▶▶ 2x') : null; v.slowmo = slow;
+        var slow = g.state === 'replay' && speedNow(fc) === SLOWMO_SPEED && !fc.freezeT;
+        v.speedLabel = g.state === 'replay' && !fc.freezeT ? (slow ? 'SLOW-MO' : '▶▶ 2x') : null; v.slowmo = slow || !!fc.freezeT;
         if (slow) v.highlight = highlightFor(fc, d[fc.edit ? fc.edit.decisionIndex : fc.lastEdit.decisionIndex]);
       }
+      if (g.state === 'call') {
+        var ce = fc.lastEdit, cd = d[ce.decisionIndex];
+        v.call = { text: callText(cd, cd.options[ce.option]), k: g.stateT, dur: T.call };
+      }
+      if (g.state === 'replay' && fc.freezeT > 0 && fc.moment) v.freeze = { caption: fc.moment.caption, unit: fc.moment.unit, area: fc.moment.area, k: T.freeze - fc.freezeT };
       if (debugging) {
         v.paused = true;
         v.canRewind = true;
@@ -238,7 +415,7 @@
           dd.options.forEach(function (o, oi) { if (fc.tried[dd.id + ':' + oi]) tried.push(oi); });
           var hintOpt = -1;
           if (fc.failedRuns >= 4) fc.sol.wins.forEach(function (w) { if (w.decisionIndex === g.tilesFor && hintOpt < 0) hintOpt = w.option; });
-          v.tiles = { top: g.tilesTop, question: dd.label, options: dd.options, defaultIndex: dd.default || 0, tried: tried, hint: hintOpt,
+          v.tiles = { panel: g.tilesPanel, question: dd.label, options: dd.options, defaultIndex: dd.default || 0, tried: tried, hint: hintOpt,
             chosen: fc.edit && fc.edit.decision === dd.id ? fc.edit.option : (dd.default || 0) };
           v.highlight = highlightFor(fc, dd);
         }
@@ -248,17 +425,15 @@
         if (g.tilesFor < 0) {
           if (fc.edit) v.instruction = { text: 'Now press RUN  ▶', tone: 'go' };
           else if (hint >= 0) v.instruction = { text: 'Hint: try the glowing ◆', tone: 'hint' };
-          else if (fc.failedRuns) v.instruction = { text: 'Not that one. Tap another ◆', tone: 'retry' };
+          else if (fc.failedRuns) v.instruction = { text: guide === fc.lastFailed ? 'Not that one. Try another option on this ◆' : 'Not that one. Tap another ◆', tone: 'retry' };
           else v.instruction = { text: 'Tap a ◆ to change a call, then RUN', tone: 'start' };
         }
       }
+      if (g.botPointer) v.pointer = g.botPointer;
       if (g.state === 'crash' || (g.state === 'intro' && fc.t >= fc.base.endT)) {
-        v.banner = { kind: 'crash', text: fc.base.reason + ' at 0:' + String(Math.round(fc.base.endT)).padStart(2, '0'), k: g.stateT, sub: null };
+        v.banner = { kind: 'crash', text: fc.base.reason + ' at ' + fc.base.endT.toFixed(1) + 's', k: g.stateT, sub: null };
       }
-      if (g.state === 'passed') {
-        var won = d[fc.edit.decisionIndex].options[fc.edit.option];
-        v.banner = { kind: 'passed', k: g.stateT, why: won.why || null, sub: (fc.runs === 1 ? 'first try' : fc.runs + ' runs') };
-      }
+      if (passedNow) v.card = Object.assign({ k: g.stateT, skip: g.stateT > T.passedSkip }, fc.card);
       if (g.state === 'failed' && g.stateT < T.failed) {
         var lost = fc.lastEdit && d[fc.lastEdit.decisionIndex].options[fc.lastEdit.option];
         v.banner = { kind: 'failed', k: g.stateT, why: lost && lost.failWhy || null };
@@ -266,47 +441,39 @@
       return v;
     }
 
+    function view() {
+      var v;
+      if (g.state === 'title') {
+        v = g.attract ? g.attract.view() : { now: g.now };
+        v.now = g.now; v.screen = 'title'; v.attract = !!g.attract;
+        v.top = booth ? booth.board(sessionLength()).slice(0, 5) : [];
+      } else if (g.state === 'results' || g.state === 'board') {
+        var s = g.session;
+        v = { now: g.now, screen: g.screen };
+        v.results = { fixed: s.fixed, total: s.fights.length, runs: s.runs, time: s.time,
+          entry: g.entry ? { text: initials(), slot: g.entry.slot, rank: g.entry.rank } : null };
+        if (g.state === 'board') v.board = { list: booth ? booth.board(s.fights.length) : [], fights: s.fights.length,
+          highlight: g.lastScore ? g.lastScore.id : -1, rank: g.lastScore ? g.lastScore.rank : 0 };
+      } else v = playView();
+      if (g.op) v.op = opData();
+      return v;
+    }
+
     g.update = update; g.view = view; g.pointerDown = pointerDown; g.pointerMove = pointerMove; g.pointerUp = pointerUp;
     g.reset = reset; g.startSession = startSession; g.run = run; g.chooseOption = chooseOption; g.rewind = rewind;
+    g.key = key; g.openOperator = openOperator; g.T = T;
     g.tapBreakpoint = function (i) { var p = R.diamondPos(g.fc.fight.decisions[i]); pointerDown(p); };
-    g.tapTile = function (i) { var r = R.tileRects(g.fc.fight.decisions[g.tilesFor].options.length, g.tilesTop)[i]; pointerDown({ x: r.x + r.w / 2, y: r.y + r.h / 2 }); };
+    g.tapTile = function (i) { var r = R.tileRects(g.fc.fight.decisions[g.tilesFor].options.length, g.tilesPanel)[i]; pointerDown({ x: r.x + r.w / 2, y: r.y + r.h / 2 }); };
     g.tapRun = function () { pointerDown({ x: R.L.run.x + 50, y: R.L.run.y + 50 }); };
     return g;
   }
 
-  // Tiny synthesized sounds. Optional: silently does nothing where Web Audio is missing.
-  function createAudio() {
-    var ctx = null;
-    function unlock() {
-      if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
-      var AC = root.AudioContext || root.webkitAudioContext; if (!AC) return;
-      ctx = new AC();
-    }
-    function tone(f, start, dur, type, vol) {
-      var o = ctx.createOscillator(), gn = ctx.createGain(), t0 = ctx.currentTime + start;
-      o.type = type || 'square'; o.frequency.setValueAtTime(f, t0);
-      gn.gain.setValueAtTime(vol || 0.06, t0); gn.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      o.connect(gn); gn.connect(ctx.destination); o.start(t0); o.stop(t0 + dur + 0.02);
-    }
-    function play(name) {
-      if (!ctx) return;
-      if (name === 'tap') tone(880, 0, 0.08, 'square', 0.05);
-      else if (name === 'pick') tone(660, 0, 0.07, 'triangle', 0.08);
-      else if (name === 'run') { tone(440, 0, 0.1, 'square'); tone(660, 0.08, 0.12, 'square'); }
-      else if (name === 'start') { tone(523, 0, 0.1, 'triangle', 0.1); tone(784, 0.1, 0.15, 'triangle', 0.1); }
-      else if (name === 'crash') { tone(160, 0, 0.35, 'sawtooth', 0.08); tone(110, 0.15, 0.4, 'sawtooth', 0.08); }
-      else if (name === 'fail') { tone(220, 0, 0.18, 'sawtooth', 0.07); tone(150, 0.16, 0.3, 'sawtooth', 0.07); }
-      else if (name === 'pass') { [523, 659, 784, 1046].forEach(function (f, i) { tone(f, i * 0.09, 0.2, 'triangle', 0.1); }); }
-    }
-    return { unlock: unlock, play: play };
-  }
-
-  // Browser boot: fit the 1920x1080 canvas to the window, wire mouse + touch, run the loop.
+  // Browser boot: fit the 1920x1080 canvas to the window, wire mouse + touch + keys, run the loop.
   function boot() {
     var canvas = root.document.getElementById('game');
     if (!canvas || BP.game) return;   // idempotent: a harness may boot before DOMContentLoaded
     var ctx = canvas.getContext('2d');
-    var game = createGame({ audio: createAudio() });
+    var game = createGame({ audio: BP.createAudio ? BP.createAudio() : null });
     BP.game = game;
     var scale = 1;
     function fit() {
@@ -326,7 +493,7 @@
     root.addEventListener('pointerup', function () { game.pointerUp(); });
     root.addEventListener('pointercancel', function () { game.pointerUp(); });
     canvas.addEventListener('pointerleave', function () { game.pointerUp(); });
-    root.addEventListener('keydown', function (e) { if (e.key === 'Escape') game.reset(); });
+    root.addEventListener('keydown', function (e) { game.key(e.key, e.shiftKey); });
     var last = null;
     function frame(ts) {
       if (last == null) last = ts;
@@ -339,10 +506,10 @@
   }
 
   BP.createGame = createGame;
-  BP.createAudio = createAudio;
+  BP.momentOf = momentOf;
   BP.boot = boot;
   if (root.document) {
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', boot); else boot();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { createGame: createGame };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createGame: createGame, momentOf: momentOf };
 })(typeof window !== 'undefined' ? window : globalThis);
