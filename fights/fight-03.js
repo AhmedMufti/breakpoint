@@ -36,7 +36,7 @@
         { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'role:support' } }], call: 'TANK: HIT THEIR HEALER',
           failWhy: 'Nobody stopped the diver. It still killed our marksman.' },
         { label: 'Guard', icon: 'guard', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'guard:b-marks' } }], call: 'TANK: GUARD OUR MARKSMAN',
-          why: 'The tank peeled the diver off our marksman, and the marksman won the fight.' }
+          why: 'The tank peeled the diver off our marksman, and the marksman won the fight.', freezeUnit: 'b-marks' }
       ] },
       { id: 'team', at: 2.5, unit: 'blue', label: 'What does the team do?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },

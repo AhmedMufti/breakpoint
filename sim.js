@@ -44,7 +44,7 @@
       if (!base) throw new Error('unknown role ' + def.role);
       var u = { i: i, id: def.id, team: def.team, role: def.role, x: def.x, y: def.y, homeX: def.x, homeY: def.y,
         alive: true, mode: 'hold', target: 'nearest', targetIdx: -1, shield: 0, shieldT: 0, deathT: -1,
-        retreatUntil: -1, atkT: 0, healT: 0, shieldReady: 0, blastReady: 0, act: '' };
+        retreatUntil: -1, protect: null, atkT: 0, healT: 0, shieldReady: 0, blastReady: 0, act: '' };
       STAT_KEYS.forEach(function (k) { u[k] = def[k] != null ? def[k] : base[k]; });
       u.maxHp = u.hp;
       // small seeded offsets so the two sides never trade blows in perfect lockstep
@@ -127,6 +127,7 @@
       if (s.mode) u.mode = s.mode;
       if (s.mode === 'retreat') u.retreatUntil = t + (s.for || 1.5);
       if (s.target) u.target = s.target;
+      if (s.protect !== undefined) u.protect = s.protect;   // shield only this ally (null: back to auto)
       if (s.cast && u.blastR) {
         blasts.push({ x: s.cast.x, y: s.cast.y, r: u.blastR, dmg: u.blastDmg, team: u.team, from: u.i, landT: t + u.blastDelay });
         events.push({ t: t, type: 'blast-warn', from: u.i, x: s.cast.x, y: s.cast.y, r: u.blastR, landT: t + u.blastDelay });
@@ -187,7 +188,9 @@
           }
         }
         if (u.shieldAmt && t >= u.shieldReady && u.mode !== 'hold') {
-          var low = alliesOf(units, u).filter(function (a) { return a.hp / a.maxHp < 0.6 && dist(a, u) <= u.shieldRange; });
+          var low = alliesOf(units, u).filter(function (a) {
+            return (!u.protect || a.id === u.protect) && a.hp / a.maxHp < 0.6 && dist(a, u) <= u.shieldRange;
+          });
           if (low.length) {
             low.sort(function (a, c) { return a.hp / a.maxHp - c.hp / c.maxHp || a.i - c.i; });
             low[0].shield += u.shieldAmt; low[0].shieldT = t;

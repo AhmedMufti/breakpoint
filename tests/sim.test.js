@@ -52,8 +52,8 @@ test('fight 1 has the readable fix: focusing the healer wins', () => {
   assert.strictEqual(sim.run(f, { focus: healer }).winner, 'blue');
 });
 
-test('fights are well formed: 3 tiers, 2-3 decisions, at most 3 options each, ids unique', () => {
-  assert.deepStrictEqual(fights.map(f => f.tier), [1, 2, 3]);
+test('fights are well formed: 6 fights in 3 tiers (2 each), 2-3 decisions, at most 3 options each, ids unique', () => {
+  assert.deepStrictEqual(fights.map(f => f.tier), [1, 2, 3, 2, 1, 3]);
   for (const f of fights) {
     assert.strictEqual(f.units.filter(u => u.team === 'blue').length, 5);
     assert.strictEqual(f.units.filter(u => u.team === 'red').length, 5);

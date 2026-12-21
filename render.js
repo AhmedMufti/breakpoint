@@ -244,10 +244,19 @@
     ctx.fillStyle = '#ff4f5e'; ctx.fillText('⚠', 0, 0); ctx.restore();
   }
 
+  var ROLE_TAG = { tank: 'TANK', fighter: 'FIGHTER', marksman: 'MARKSMAN', mage: 'MAGE', support: 'HEALER' };
+  function tag(ctx, s, x, y, color, now) {   // a pill label with a dark outline, for tells above units
+    ctx.font = '900 30px ' + SANS; var w = ctx.measureText(s).width + 28, k = 1 + 0.06 * Math.sin(now * 8);
+    ctx.save(); ctx.translate(x, y); ctx.scale(k, k);
+    rr(ctx, -w / 2, -22, w, 44, 22); ctx.fillStyle = 'rgba(12,13,15,0.92)'; ctx.fill();
+    ctx.lineWidth = 4; ctx.strokeStyle = color; ctx.stroke();
+    text(ctx, s, 0, 1, 30, color, 'center', SANS, '900'); ctx.restore();
+  }
+
   function drawFight(ctx, v) {
     var run = v.run, t = v.t, units = run.units;
     var fr = frameAt(run, t);
-    var a = L.arena, pulse = 0.5 + 0.5 * Math.sin(v.now * 8), warns = [];
+    var a = L.arena, pulse = 0.5 + 0.5 * Math.sin(v.now * 8), warns = [], tags = [];
     ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
 
     // telegraphed blasts: a thick pulsing warning ring with a big ⚠, filling up until it lands
@@ -288,8 +297,9 @@
 
     // tells: an enemy's aim line, e.g. a diver heading for our backline, with a big pulsing ⚠ on the victim
     (v.fight && v.fight.tells || []).forEach(function (tl) {
-      if (tl.type !== 'aim') return;
       var k = -1; units.forEach(function (u, i) { if (u.id === tl.unit) k = i; });
+      if (k >= 0 && tl.type !== 'aim') { otherTell(tl, k); return; }
+      if (tl.type !== 'aim') return;
       if (k < 0 || !fr[k].alive || fr[k].target < 0 || !fr[fr[k].target].alive) return;
       var s0 = fr[k], s1 = fr[s0.target];
       ctx.strokeStyle = 'rgba(255,79,94,' + (0.65 + 0.35 * pulse) + ')'; ctx.lineWidth = 10 + 4 * pulse; ctx.setLineDash([26, 16]);
@@ -298,6 +308,33 @@
       var dx = s1.x - s0.x, dy = s1.y - s0.y, dl = Math.sqrt(dx * dx + dy * dy) || 1;
       warns.push([wx(s1.x) + dx / dl * 110, wy(s1.y) + dy / dl * 110]);
     });
+
+    // ready: an enemy caster holding a big blast (until its first cast); alone: our unit far from every ally;
+    // shield: where our healer's one shield went, then NO SHIELD over the healer for the rest of the fight
+    function otherTell(tl, k) {
+      var u = fr[k], info = units[k], r = info.radius * S * 1.25, x = wx(u.x), y = wy(u.y);
+      if (tl.type === 'ready') {
+        var cast = run.events.filter(function (e) { return e.type === 'blast-warn' && e.from === k; })[0];
+        if (!u.alive || (cast && t >= cast.t)) return;
+        ctx.beginPath(); ctx.arc(x, y, r + 22 + 10 * pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,138,61,' + (0.6 + 0.4 * pulse) + ')'; ctx.lineWidth = 8; ctx.stroke();
+        tags.push(['BLAST READY', x, y - r - 58, C.blast]);
+      } else if (tl.type === 'alone') {
+        if (!u.alive) return;
+        var near = Infinity;
+        fr.forEach(function (o, j) { if (j !== k && o.alive && units[j].team === info.team) near = Math.min(near, Math.hypot(o.x - u.x, o.y - u.y)); });
+        if (near < 260) return;
+        ctx.beginPath(); ctx.arc(x, y, r + 24 + 8 * pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,79,94,' + (0.6 + 0.4 * pulse) + ')'; ctx.lineWidth = 7; ctx.setLineDash([18, 12]); ctx.stroke(); ctx.setLineDash([]);
+        tags.push(['ALONE', x, y - r - 58, '#ff6b78']);
+      } else if (tl.type === 'shield') {
+        var sh = run.events.filter(function (e) { return e.type === 'shield' && e.from === k && t >= e.t; })[0];
+        if (!sh) return;
+        var on = fr[sh.to];
+        if (t < sh.t + 1.8 && on.alive) tags.push(['SHIELD → OUR ' + ROLE_TAG[units[sh.to].role], wx(on.x), wy(on.y) - units[sh.to].radius * S * 1.25 - 58, C.shield]);
+        else if (u.alive) tags.push(['NO SHIELD', x, y - r - 58, '#9aa3ad']);
+      }
+    }
 
     // focus line for the highlighted unit(s)
     (v.highlight && v.highlight.length <= 2 ? v.highlight : []).forEach(function (k) {
@@ -333,6 +370,7 @@
       ctx.fillRect(x - bw / 2 + 2, y - r - 20, (bw - 4) * frac, 8);
     });
     warns.forEach(function (w) { warnSign(ctx, w[0], w[1], 120, v.now); });   // tells sit above the units
+    tags.forEach(function (g) { tag(ctx, g[0], Math.max(a.x + 120, Math.min(a.x + a.w - 120, g[1])), Math.max(a.y + 30, g[2]), g[3], v.now); });
     ctx.restore();
   }
 
@@ -490,6 +528,21 @@
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -s * 0.38); ctx.moveTo(0, 0); ctx.lineTo(s * 0.28, s * 0.12); ctx.stroke();
     } else if (name === 'fight') {
       glyph(ctx, 'fighter', 0, 0, s * 0.75, C.text);
+    } else if (name === 'group') {   // three of ours pulled in around the tank
+      glyph(ctx, 'tank', 0, 0, s * 0.55, C.text);
+      [[-0.6, -0.45], [0.6, -0.45], [0, 0.65]].forEach(function (p) {
+        ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(p[0] * s, p[1] * s, s * 0.16, 0, Math.PI * 2); ctx.fill();
+      });
+    } else if (name === 'bait') {    // our tank walks under a blast circle alone
+      ctx.strokeStyle = C.blast; ctx.lineWidth = 6; ctx.setLineDash([10, 7]);
+      ctx.beginPath(); ctx.arc(s * 0.1, -s * 0.05, s * 0.62, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      unitDisc(ctx, 'blue', 'tank', s * 0.1, -s * 0.05, s * 0.3, 1, false);
+      ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(-s * 0.85, s * 0.5, s * 0.13, 0, Math.PI * 2); ctx.arc(-s * 0.55, s * 0.72, s * 0.13, 0, Math.PI * 2); ctx.fill();
+    } else if (name.indexOf('shield') === 0) {   // shield, shield-mage, shield-marksman
+      var who = name.slice(7) || 'tank';
+      unitDisc(ctx, 'blue', who, 0, 0, s * 0.36, 1, false);
+      ctx.strokeStyle = C.shield; ctx.lineWidth = 8; ctx.beginPath(); ctx.arc(0, 0, s * 0.56, 0, Math.PI * 2); ctx.stroke();
+      if (!name.slice(7)) { text(ctx, '?', s * 0.55, -s * 0.5, s * 0.5, C.shield, 'center', SANS, '900'); }
     } else if (name === 'guard') {
       unitDisc(ctx, 'blue', 'marksman', s * 0.25, s * 0.1, s * 0.3, 1, false);
       glyph(ctx, 'tank', -s * 0.3, -s * 0.05, s * 0.9, C.shield);
