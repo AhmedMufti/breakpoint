@@ -1,10 +1,12 @@
 /* Fight 5 (tier 1, regroup): our fighter charges in ALONE, gets swarmed next to their healer, and we lose 4 v 5.
- * Two fixes: the team groups up on our tank (breakpoint 1, third option), or the fighter falls back to the team
- * (breakpoint 2, first option). Either way the fight happens on our side, out of their healer's reach. */
+ * One fix: the team groups up on our tank (breakpoint 1, third option), so the fight happens as five on our side,
+ * out of their healer's reach. (Cycle 4 cut "Fall back": the fighter could never outrun all five of them, so a
+ * "fix" that still lost the fighter felt like a lie.) Played at pace 1.6 so the loss lands before 6 s. */
 (function (root) {
   'use strict';
-  var fight = {
-    id: 'fight-05', tier: 1, name: 'The Straggler', seed: 'bp-fight-05',
+  var sim = root.BP && root.BP.sim || require('../sim.js');
+  var fight = sim.pace({
+    id: 'fight-05', tier: 1, name: 'The Straggler', seed: 'bp-fight-05', pace: 1.6,
     tells: [{ type: 'alone', unit: 'b-fighter' }],
     units: [
       { id: 'b-tank', team: 'blue', role: 'tank', x: 330, y: 330, shieldAmt: 190 },
@@ -25,22 +27,22 @@
       { at: 1.2, unit: 'blue', set: { mode: 'engage' } }                              // the rest of us arrive late
     ],
     decisions: [
-      { id: 'spot', at: 0.5, unit: 'blue', label: 'Where do we fight?', default: 0, options: [
-        { label: 'Push in', icon: 'go', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 0.5, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }], call: 'EVERYONE BACK OFF',
+      { id: 'spot', at: 0.5, unit: 'blue', label: 'Where do we fight?', default: 0, line: 9, options: [
+        { label: 'Push in', icon: 'go', orders: [], code: 'team.push()' },
+        { label: 'Back off', icon: 'team-back', orders: [{ at: 0.5, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }], call: 'EVERYONE BACK OFF', code: 'team.backOff()',
           failWhy: 'Our fighter was still too far ahead. Backing off left it alone again.' },
-        { label: 'Group up', icon: 'group', orders: [{ at: 0.5, unit: 'blue', set: { target: 'guard:b-tank' } }], call: 'GROUP UP ON OUR TANK',
-          why: 'We fought as five on our side, out of reach of their healer.', freeze: 'Our Fighter lives: we fought as five', freezeUnit: 'b-fighter' }
+        { label: 'Group up', icon: 'group', orders: [{ at: 0.5, unit: 'blue', set: { target: 'guard:b-tank' } }], call: 'GROUP UP ON OUR TANK', code: 'team.regroup(on: tank)',
+          why: 'We fought as five on our side, out of reach of their healer.', freeze: 'Back together: five of us, on our side' }
       ] },
-      { id: 'fighter', at: 1.0, unit: 'b-fighter', label: 'What does our fighter do?', default: 0, options: [
-        { label: 'Charge', icon: 'fight', orders: [] },
-        { label: 'Fall back', icon: 'back', orders: [{ at: 1.0, unit: 'b-fighter', set: { target: 'guard:b-tank' } }], call: 'FIGHTER: FALL BACK TO THE TEAM',
-          why: 'Our fighter pulled them back to the rest of us, away from their healer.', freeze: 'They chased our Fighter into all five of us', freezeUnit: 'r-fighter' },
-        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.0, unit: 'b-fighter', set: { target: 'role:support' } }], call: 'FIGHTER: HIT THEIR HEALER',
+      { id: 'fighter', at: 1.0, unit: 'b-fighter', label: 'What does our fighter do?', default: 0, line: 15, options: [
+        { label: 'Charge', icon: 'fight', orders: [], code: 'fighter.charge()' },
+        { label: 'Hit tank', icon: 'focus-tank', orders: [{ at: 1.0, unit: 'b-fighter', set: { target: 'role:tank' } }], call: 'FIGHTER: HIT THEIR TANK',
+          code: 'fighter.aim(their.tank)', failWhy: 'Still alone: our fighter went down, and four of us lost to five.' },
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.0, unit: 'b-fighter', set: { target: 'role:support' } }], call: 'FIGHTER: HIT THEIR HEALER', code: 'fighter.aim(their.healer)',
           failWhy: 'Alone, our fighter died before it reached their healer.' }
       ] }
     ]
-  };
+  });
   root.BP = root.BP || {};
   (root.BP.fights = root.BP.fights || []).push(fight);
   if (typeof module !== 'undefined' && module.exports) module.exports = fight;

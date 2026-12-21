@@ -1,10 +1,11 @@
-/* Fight 6 (tier 3, save): our healer has one big shield. It goes on whoever is hurt first (our tank, 2.0 s), so
+/* Fight 6 (tier 3, save): our healer has one big shield. It goes on whoever is hit first (our tank, 2.0 s), so
  * when their hidden fighter dives our mage there is nothing left. Two fixes: save the shield for our mage
- * (breakpoint 1, second option), or pull our mage back when the dive starts (breakpoint 3, second option). */
+ * (breakpoint 1, second option), or pull our mage back when the dive starts (breakpoint 3, second option). Pace 1.25. */
 (function (root) {
   'use strict';
-  var fight = {
-    id: 'fight-06', tier: 3, name: 'The Save', seed: 'bp-fight-06',
+  var sim = root.BP && root.BP.sim || require('../sim.js');
+  var fight = sim.pace({
+    id: 'fight-06', tier: 3, name: 'The Save', seed: 'bp-fight-06', pace: 1.25,
     tells: [{ type: 'aim', unit: 'r-fighter' }, { type: 'shield', unit: 'b-support' }],
     units: [
       { id: 'b-tank', team: 'blue', role: 'tank', x: 400, y: 320, hp: 850, shieldAmt: 0 },
@@ -26,29 +27,29 @@
       { at: 2.2, unit: 'r-marks', set: { target: 'role:mage' } }
     ],
     decisions: [
-      { id: 'shield', at: 0.6, unit: 'b-support', label: 'Our healer\'s shield goes on?', default: 0, options: [
-        { label: 'First hurt', icon: 'shield', orders: [] },
-        { label: 'Our Mage', icon: 'shield-mage', orders: [{ at: 0.6, unit: 'b-support', set: { protect: 'b-mage' } }], call: 'SAVE THE SHIELD FOR OUR MAGE',
+      { id: 'shield', at: 0.6, unit: 'b-support', label: 'Our healer\'s shield goes on?', default: 0, line: 11, options: [
+        { label: 'Whoever\'s hit first', icon: 'shield', orders: [], code: 'healer.shield(firstHit)' },
+        { label: 'Our Mage', icon: 'shield-mage', orders: [{ at: 0.6, unit: 'b-support', set: { protect: 'b-mage' } }], call: 'SAVE THE SHIELD FOR OUR MAGE', code: 'healer.shield(mage)',
           why: 'The shield waited for the dive and soaked it. Our mage lived and won the fight.', freeze: 'Shield on our Mage, right on time', freezeUnit: 'b-mage' },
-        { label: 'Our Marksman', icon: 'shield-marksman', orders: [{ at: 0.6, unit: 'b-support', set: { protect: 'b-marks' } }], call: 'SAVE THE SHIELD FOR OUR MARKSMAN',
+        { label: 'Our Marksman', icon: 'shield-marksman', orders: [{ at: 0.6, unit: 'b-support', set: { protect: 'b-marks' } }], call: 'SAVE THE SHIELD FOR OUR MARKSMAN', code: 'healer.shield(marksman)',
           failWhy: 'They dived our mage, not our marksman. The shield sat unused.' }
       ] },
-      { id: 'team', at: 1.3, unit: 'blue', label: 'What does the team do?', default: 0, options: [
-        { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.3, unit: 'blue', set: { target: 'role:support' } }], call: 'TEAM: HIT THEIR HEALER',
+      { id: 'team', at: 1.3, unit: 'blue', label: 'What does the team do?', default: 0, line: 17, options: [
+        { label: 'Fight on', icon: 'fight', orders: [], code: 'team.fight()' },
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.3, unit: 'blue', set: { target: 'role:support' } }], call: 'TEAM: HIT THEIR HEALER', code: 'team.aim(their.healer)',
           failWhy: 'Walking past their front line got us all hurt, and the dive still killed our mage.' },
-        { label: 'Back off', icon: 'back', orders: [{ at: 1.3, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }], call: 'TEAM: BACK OFF',
+        { label: 'Back off', icon: 'back', orders: [{ at: 1.3, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }], call: 'TEAM: BACK OFF', code: 'team.backOff()',
           failWhy: 'Backing off did not save our mage. The shield had already gone on our tank.' }
       ] },
-      { id: 'mage', at: 2.2, unit: 'b-mage', label: 'What does our mage do?', default: 0, options: [
-        { label: 'Stay', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 2.2, unit: 'b-mage', set: { mode: 'retreat', for: 1.5 } }], call: 'MAGE: BACK OFF NOW',
+      { id: 'mage', at: 2.2, unit: 'b-mage', label: 'What does our mage do?', default: 0, line: 23, options: [
+        { label: 'Stay', icon: 'fight', orders: [], code: 'mage.stay()' },
+        { label: 'Back off', icon: 'back', orders: [{ at: 2.2, unit: 'b-mage', set: { mode: 'retreat', for: 1.5 } }], call: 'MAGE: BACK OFF NOW', code: 'mage.backOff()',
           why: 'Our mage stepped out of the dive. Their fighter overreached and died.', freeze: 'Our Mage dodged the dive', freezeUnit: 'b-mage' },
-        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 2.2, unit: 'b-mage', set: { target: 'role:support' } }], call: 'MAGE: HIT THEIR HEALER',
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 2.2, unit: 'b-mage', set: { target: 'role:support' } }], call: 'MAGE: HIT THEIR HEALER', code: 'mage.aim(their.healer)',
           failWhy: 'Our mage walked deeper in, straight into the dive.' }
       ] }
     ]
-  };
+  });
   root.BP = root.BP || {};
   (root.BP.fights = root.BP.fights || []).push(fight);
   if (typeof module !== 'undefined' && module.exports) module.exports = fight;

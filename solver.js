@@ -41,7 +41,15 @@
 
   // minWinAlive / minWinHp: a winning edit must keep 3+ of 5 alive OR 30%+ of team HP (wins must feel earned, not lucky).
   // A losing edit (and the default) must lose clearly: red keeps 2+ alive AND 15%+ HP.
-  var LIMITS = { minWins: 1, maxWins: 3, minWinAlive: 3, minWinHp: 0.30, minLossRedAlive: 2, minLossRedHp: 0.15 };
+  var LIMITS = { minWins: 1, maxWins: 3, minWinAlive: 3, minWinHp: 0.30, minLossRedAlive: 2, minLossRedHp: 0.15,
+    // the loss a player watches before the pause: short for the intro tier so the booth queue keeps moving
+    maxCrashT: { 1: 6.0, 2: 7.5, 3: 7.5 }, maxCodeLen: 34 };
+
+  // The fix as a code diff: the decision's line, the default option's code (removed) and the picked option's (added).
+  function diffOf(fight, d, oi) {
+    var o = d.options[oi], was = d.options[d.default || 0];
+    return { file: fight.id.replace('-', '_') + '.js', line: d.line, before: was.code, after: o.code };
+  }
 
   // Positions and HP only: target ids and action tags do not count as a different fight.
   function timelineKey(r) {
@@ -56,6 +64,14 @@
     var edits = [], problems = [];
     (fight.decisions || []).forEach(function (d, di) {
       if (di > 0 && d.at <= fight.decisions[di - 1].at) problems.push('decision ' + d.id + ' is out of time order');
+      if (!(d.line > 0)) problems.push('decision ' + d.id + ' has no code line number');
+      var codes = {};
+      d.options.forEach(function (o) {
+        if (typeof o.code !== 'string' || !o.code) problems.push(d.id + ' -> ' + o.label + ' has no code for the diff');
+        else if (o.code.length > LIMITS.maxCodeLen) problems.push(d.id + ' -> ' + o.label + ' code is longer than ' + LIMITS.maxCodeLen + ' chars');
+        else if (codes[o.code]) problems.push(d.id + ' -> ' + o.label + ' has the same code as ' + codes[o.code]);
+        else codes[o.code] = o.label;
+      });
       var seen = {}; seen[baseKey] = d.options[d.default || 0].label;
       d.options.forEach(function (opt, oi) {
         if (oi === (d.default || 0)) return;
@@ -75,6 +91,8 @@
       });
     });
     var wins = edits.filter(function (e) { return e.win; });
+    var cap = LIMITS.maxCrashT[fight.tier];
+    if (cap && base.endT > cap + 1e-9) problems.push('default timeline crashes at ' + base.endT.toFixed(2) + 's (tier ' + fight.tier + ' max ' + cap + 's)');
     if (base.winner === 'blue') problems.push('default timeline wins (it must lose)');
     else if (!clearLoss(base.margin)) problems.push('default timeline loses too narrowly');
     if (wins.length < LIMITS.minWins) problems.push('no single edit wins');
@@ -118,7 +136,7 @@
     return { solutions: sols, problems: problems, ok: problems.length === 0 };
   }
 
-  var api = { solve: solve, gates: gates, moment: moment, closeness: closeness, LIMITS: LIMITS, timelineKey: timelineKey };
+  var api = { solve: solve, gates: gates, moment: moment, diffOf: diffOf, closeness: closeness, LIMITS: LIMITS, timelineKey: timelineKey };
   BP.solver = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -50,7 +50,7 @@
       // small seeded offsets so the two sides never trade blows in perfect lockstep
       u.atkT = rng.range(0, u.atkCd * 0.5);
       u.healT = u.healCd ? rng.range(0, u.healCd * 0.3) : 0;
-      u.blastReady = u.blastCd ? 1.2 + rng.range(0, 0.4) : 0;
+      u.blastReady = u.blastCd ? (1.2 + rng.range(0, 0.4)) / (fight.paced || 1) : 0;
       return u;
     });
   }
@@ -277,13 +277,40 @@
     };
   }
 
+  // Pace: play a fight k times faster without changing how it plays out. Units move k times faster, every
+  // cooldown and delay is k times shorter, and every scripted time, breakpoint and order lands k times earlier.
+  // Authors keep writing fights in "slow" seconds and set pace; the file calls pace(fight) once at load.
+  var TIME_STATS = ['atkCd', 'healCd', 'shieldCd', 'blastCd', 'blastDelay'];
+  function pace(fight) {
+    var k = fight.pace;
+    if (!k || k === 1 || fight.paced) return fight;
+    var at = function (t) { return Math.round(t / k / DT) * DT; };
+    fight.units.forEach(function (u) {
+      var base = ROLES[u.role];
+      u.speed = (u.speed != null ? u.speed : base.speed) * k;
+      TIME_STATS.forEach(function (s) { var v = u[s] != null ? u[s] : base[s]; if (v != null) u[s] = v / k; });
+    });
+    var order = function (o) {
+      o.at = at(o.at);
+      if (o.set && o.set.for) o.set = Object.assign({}, o.set, { for: o.set.for / k });
+    };
+    (fight.script || []).forEach(order);
+    var seen = [];
+    (fight.decisions || []).forEach(function (d) {
+      d.at = at(d.at);
+      d.options.forEach(function (o) { (o.orders || []).forEach(function (x) { if (seen.indexOf(x) < 0) { seen.push(x); order(x); } }); });
+    });
+    fight.paced = k;
+    return fight;
+  }
+
   // A short fingerprint of a run, used by the determinism tests.
   function fingerprint(res) {
     var s = res.winner + '|' + res.endT.toFixed(4) + '|' + res.events.length + '|' + JSON.stringify(res.frames[res.frames.length - 1]);
     return rngApi.hashString(s).toString(16);
   }
 
-  var api = { DT: DT, MAX_T: MAX_T, WORLD: WORLD, ROLES: ROLES, run: run, fingerprint: fingerprint, tickOf: tickOf };
+  var api = { DT: DT, MAX_T: MAX_T, WORLD: WORLD, ROLES: ROLES, run: run, pace: pace, fingerprint: fingerprint, tickOf: tickOf };
   BP.sim = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

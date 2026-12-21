@@ -22,23 +22,23 @@
       { at: 3.0, unit: 'red', set: { mode: 'engage' } }
     ],
     decisions: [
-      { id: 'focus', at: 0.8, unit: 'b-marks', label: 'Marksman aims at?', default: 0, options: [
-        { label: 'Nearest', icon: 'nearest', orders: [] },
-        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }], call: 'MARKSMAN: HIT THEIR MAGE',
+      { id: 'focus', at: 0.8, unit: 'b-marks', label: 'Marksman aims at?', default: 0, line: 9, options: [
+        { label: 'Nearest', icon: 'nearest', orders: [], code: 'marksman.aim(nearest)' },
+        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }], call: 'MARKSMAN: HIT THEIR MAGE', code: 'marksman.aim(their.mage)',
           failWhy: 'Their mage had already cast. We walked into the blast.' },
-        { label: 'Healer', icon: 'focus-support', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:support' } }], call: 'MARKSMAN: HIT THEIR HEALER',
+        { label: 'Healer', icon: 'focus-support', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:support' } }], call: 'MARKSMAN: HIT THEIR HEALER', code: 'marksman.aim(their.healer)',
           failWhy: 'Aiming elsewhere cannot dodge a blast. It hit four of us.' }
       ] },
-      { id: 'go', at: 2.0, unit: 'blue', label: 'When do we go in?', default: 0, options: [
-        { label: 'Go now', icon: 'go', orders: go(2.0) },
-        { label: 'Wait 1s', icon: 'wait', orders: go(3.0), call: 'WAIT 1 SECOND, THEN GO',
+      { id: 'go', at: 2.0, unit: 'blue', label: 'When do we go in?', default: 0, line: 15, options: [
+        { label: 'Go now', icon: 'go', orders: go(2.0), code: 'team.engage(at: 2.0)' },
+        { label: 'Wait 1s', icon: 'wait', orders: go(3.0), call: 'WAIT 1 SECOND, THEN GO', code: 'team.wait(1); team.engage()',
           why: 'Their blast hit empty ground, then we fought them while it recharged.' },
-        { label: 'Wait 3s', icon: 'wait', orders: go(5.0), call: 'WAIT 3 SECONDS',
+        { label: 'Wait 3s', icon: 'wait', orders: go(5.0), call: 'WAIT 3 SECONDS', code: 'team.wait(3); team.engage()',
           failWhy: 'We waited too long: their blast was ready again and hit us all.' }
       ] },
-      { id: 'hold', at: 4.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
-        { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 4.0, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }], call: 'BACK OFF',
+      { id: 'hold', at: 4.0, unit: 'blue', label: 'Keep fighting?', default: 0, line: 22, options: [
+        { label: 'Fight on', icon: 'fight', orders: [], code: 'team.fight()' },
+        { label: 'Back off', icon: 'back', orders: [{ at: 4.0, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }], call: 'BACK OFF', code: 'team.backOff(1.2)',
           failWhy: 'Too late: the blast had already hit four of us.' }
       ] }
     ]
