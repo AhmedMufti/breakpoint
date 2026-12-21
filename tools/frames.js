@@ -15,22 +15,24 @@ const g = h.game;
 until(() => g.attract && g.attract.state === 'debug' && g.attract.tilesFor >= 0); h.step(500); save('00-attract-bot-tiles');
 until(() => g.attract && g.attract.state === 'call'); h.step(300); save('01-attract-call');
 h.tap(960, 500);                                   // any tap starts
-until(() => g.state === 'intro' && g.fc.t > 2.4); save('02-loss-clue-heal-numbers');
+until(() => g.state === 'intro' && g.fc.t > 2.4); save('02-loss-clue');
 until(() => g.state === 'crash'); h.step(700); save('03-crash-banner');
 until(() => g.state === 'debug'); h.step(400); save('04-paused');
-const d = g.fc.fight.decisions[0];
-g.tapBreakpoint(0); h.step(300); save('05-tiles-clear-of-units');
-g.tapTile(d.options.findIndex(o => o.label === 'Tank')); h.step(200); g.tapRun();
+// today's draw decides the fights, so pick a losing and a winning edit from the solver
+const lose = g.fc.sol.edits.find(e => !e.win), win1 = g.fc.sol.wins[0];
+g.tapBreakpoint(lose.decisionIndex); h.step(300); save('05-tiles-clear-of-units');
+g.tapTile(lose.option); h.step(200); g.tapRun();
 h.step(250); save('06-the-call-flash');
 until(() => g.state === 'failed'); h.step(900); save('07-tests-failed-reason');
 until(() => g.state === 'debug'); h.step(300); save('08-after-fail-same-diamond');
-g.tapBreakpoint(0); g.tapTile(d.options.findIndex(o => o.label === 'Healer')); g.tapRun();
+g.tapBreakpoint(win1.decisionIndex); g.tapTile(win1.option); g.tapRun();
 until(() => g.state === 'replay' && g.fc.freezeT > 0); h.step(160); save('09-freeze-caption');
 until(() => g.state === 'passed'); h.step(1200); save('10-result-card');
 h.step(400); g.pointerDown({ x: 960, y: 540 });     // tap to continue
-until(() => g.state === 'intro' && g.fc.t > 2.6); save('11-fight2-blast-tell');
-until(() => g.state === 'debug'); g.tapBreakpoint(1); h.step(200); save('12-fight2-tiles');
-g.tapTile(1); g.tapRun();
+until(() => g.state === 'intro' && g.fc.t > 2.6); save('11-fight2-tell');
+const win2 = () => g.fc.sol.wins[0];
+until(() => g.state === 'debug'); g.tapBreakpoint(win2().decisionIndex); h.step(200); save('12-fight2-tiles');
+g.tapTile(win2().option); g.tapRun();
 until(() => g.state === 'replay' && g.fc.freezeT > 0); h.step(160); save('13-fight2-freeze');
 until(() => g.state === 'passed'); h.step(1500); save('14-fight2-card');
 until(() => g.state === 'results'); h.step(200); save('15-results-initials');

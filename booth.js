@@ -1,4 +1,4 @@
-/* BREAKPOINT - offline booth data: leaderboard (fewest runs, then time), per-fight booth stats,
+/* BREAKPOINT - offline booth data: leaderboards (today's and all-time; fewest runs, then time), per-fight booth stats,
  * operator settings (fights per session, coach's call per fight, PIN). Everything lives in localStorage,
  * or any object with getItem/setItem, so the booth keeps working with no Wi-Fi. Never used by the sim. */
 (function (root) {
@@ -25,6 +25,11 @@
     return BLOCKED.indexOf(s) >= 0 ? '???' : s;
   }
   function editKey(decisionId, option) { return decisionId + ':' + option; }
+  // The booth's local calendar day, e.g. '2027-01-09'. Scores carry it, so today's board resets at midnight by itself.
+  function dayKey(date) {
+    var d = date || new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
 
   function defaults() {
     return { version: 1, nextId: 1, settings: { sessionFights: 2, pin: '0909', coach: {} }, scores: [], stats: {} };
@@ -39,27 +44,31 @@
     function save() { try { store.setItem(KEY, JSON.stringify(data)); } catch (e) { /* full or blocked: keep playing */ } }
 
     function cmp(a, b) { return a.runs - b.runs || a.time - b.time || a.id - b.id; }
-    // Scores only compete with sessions of the same length.
-    function board(fights) {
-      return data.scores.filter(function (s) { return s.fights === fights; }).sort(cmp).slice(0, TOP);
+    // Scores only compete with sessions of the same length. With a day, only that day's scores (today's board);
+    // without one, every score ever kept (the all-time board).
+    function board(fights, day) {
+      return data.scores.filter(function (s) { return s.fights === fights && (!day || s.day === day); }).sort(cmp).slice(0, TOP);
     }
-    // 1-based place this result would take, or 0 when it would not make the top 10.
-    function rankFor(runs, time, fights) {
-      var list = board(fights), place = 1;
+    // 1-based place this result would take on that board, or 0 when it would not make the top 10.
+    function rankFor(runs, time, fights, day) {
+      var list = board(fights, day), place = 1;
       for (var i = 0; i < list.length; i++) if (cmp(list[i], { runs: runs, time: time, id: Infinity }) < 0) place++;
       return place <= TOP ? place : 0;
     }
-    function addScore(initials, runs, time, fights) {
-      var s = { id: data.nextId++, initials: sanitizeInitials(initials), runs: runs, time: Math.round(time * 10) / 10, fights: fights };
+    function placeOf(id, list) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return i + 1; return 0; }
+    function addScore(initials, runs, time, fights, day) {
+      var s = { id: data.nextId++, initials: sanitizeInitials(initials), runs: runs, time: Math.round(time * 10) / 10, fights: fights, day: day || null };
       data.scores.push(s);
-      // keep storage small: drop anything that can no longer reach any board
+      // keep storage small: drop anything that can no longer reach the all-time board or this day's board
       var keep = {};
-      [1, 2, 3].forEach(function (n) { board(n).forEach(function (x) { keep[x.id] = true; }); });
+      [1, 2, 3].forEach(function (n) {
+        board(n).forEach(function (x) { keep[x.id] = true; });
+        if (day) board(n, day).forEach(function (x) { keep[x.id] = true; });
+      });
       data.scores = data.scores.filter(function (x) { return keep[x.id]; });
       save();
-      var list = board(fights);
-      for (var i = 0; i < list.length; i++) if (list[i].id === s.id) return { id: s.id, rank: i + 1 };
-      return { id: s.id, rank: 0 };
+      var all = placeOf(s.id, board(fights));
+      return { id: s.id, rank: day ? placeOf(s.id, board(fights, day)) : all, allRank: all };
     }
 
     // Booth stats, per fight: plays, fixes found on the first run, and which edit fixed it.
@@ -94,7 +103,7 @@
       checkPin: checkPin, clearBoard: clearBoard, clearStats: clearStats, TOP: TOP };
   }
 
-  var api = { createBooth: createBooth, memoryStore: memoryStore, sanitizeInitials: sanitizeInitials, editKey: editKey, KEY: KEY };
+  var api = { createBooth: createBooth, memoryStore: memoryStore, dayKey: dayKey, sanitizeInitials: sanitizeInitials, editKey: editKey, KEY: KEY };
   BP.booth = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

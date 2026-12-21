@@ -16,33 +16,33 @@
 
   function callText(d, o) { return o.call || (d.label + ' ' + o.label).toUpperCase(); }
 
-  // The moment a winning change paid off, compared with the losing timeline: an enemy down sooner, one of
-  // ours still standing where they died before, or a blast that hit fewer of us. Earliest one after the edit.
-  function momentOf(base, cur, after) {
-    var best = null;
-    function consider(t, caption, unit, area) { if (t > after && (!best || t < best.t)) best = { t: t, caption: caption, unit: unit, area: area || null }; }
-    function hits(run, t) {
-      return run.events.filter(function (e) { return e.type === 'blast-hit' && Math.abs(e.t - t) < 1e-6 && run.units[e.to].team === 'blue'; }).length;
-    }
-    cur.events.forEach(function (e) {
-      if (e.type !== 'blast') return;
-      base.events.forEach(function (b) {
-        if (b.type !== 'blast' || b.from !== e.from || Math.abs(b.t - e.t) > 0.05) return;
-        var hb = hits(base, b.t), hc = hits(cur, e.t);
-        if (hb >= 2 && hc < hb) consider(e.t, 'Blast dodged: it hit ' + hc + ' of us, not ' + hb, -1, { x: e.x, y: e.y, r: e.r });
-      });
-    });
-    cur.units.forEach(function (u, k) {
-      var bd = base.units[k].deathT, cd = u.deathT, name = ROLE_NAME[u.role];
-      if (u.team === 'red' && cd >= 0 && (bd < 0 || cd < bd - 0.05)) consider(cd, 'Their ' + name + ' down at ' + cd.toFixed(1) + 's', k);
-      if (u.team === 'blue' && bd >= 0 && (cd < 0 || cd > bd + 0.3)) consider(bd, 'Our ' + name + ' still alive at ' + bd.toFixed(1) + 's', k);
-    });
-    return best;
-  }
+  var momentOf = solver.moment;
+
+  // Session draw. n = 1: one tier-1 fight. n = 2: a tier-1 fight, then a tier-2 or tier-3 fight. n = 3: tiers 1, 2, 3.
+  // The pick comes from a seed made from the day, so the booth rotates daily and everyone that day plays the same
+  // fights (a fair leaderboard). Fight lists without tiers 1-3 (tests, demos) fall back to the first n fights.
+  function drawFights(fights, n, day) {
+    var tier = function (t) { return fights.filter(function (f) { return f.tier === t; }); };
+    var t1 = tier(1), t2 = tier(2), t3 = tier(3), later = t2.concat(t3);
+    if (!t1.length || (n >= 2 && !later.length) || (n >= 3 && (!t2.length || !t3.length))) return fights.slice(0, n);
+    var r = BP.rng.createRng('breakpoint-day|' + day);
+    var pick = function (list) { return list[Math.min(list.length - 1, Math.floor(r.range(0, list.length)))]; };
+    var first = pick(t1), a = pick(later), b = pick(t2), c = pick(t3);   // always draw all four: same stream every day
+    if (n <= 1) return [first];
+    if (n === 2) return [first, a];
+    return [first, b, c];
+  }   // the payoff moment lives in the solver so verify-fights can gate it
 
   function createGame(opts) {
     opts = opts || {};
     var allFights = opts.fights || BP.fights || [];
+    var solved = {};   // solver results per fight id: solving is pure, so do it once per game
+    function solveOnce(f) { return solved[f.id] || (solved[f.id] = solver.solve(f)); }
+    var attractTurn = 0;   // the demo starts one fight later each time it comes back, so the booth sees them all
+    function today() {
+      if (typeof opts.day === 'function') return opts.day();
+      return opts.day || (BP.booth ? BP.booth.dayKey() : '');
+    }
     var audio = opts.audio || null, demo = !!opts.demo;
     var booth = demo ? null : (opts.booth || (BP.booth ? BP.booth.createBooth(opts.store) : null));
     var g = {
@@ -67,13 +67,15 @@
 
     function startSession() {
       g.attract = null; g.bot = null; g.entry = null; g.lastScore = null;
-      g.session = { index: 0, runs: 0, time: 0, fixed: 0, perFight: [], fights: allFights.slice(0, sessionLength()) };
+      var n = sessionLength(), day = today();
+      var fights = demo || opts.inOrder ? allFights.slice(0, n) : drawFights(allFights, n, day);
+      g.session = { index: 0, runs: 0, time: 0, fixed: 0, perFight: [], day: day, fights: fights };
       startFight(0); sfx('start');
     }
 
     function startFight(i) {
       var fight = g.session.fights[i];
-      var base = sim.run(fight, {}), sol = solver.solve(fight);
+      var base = sim.run(fight, {}), sol = solveOnce(fight);
       g.fc = { fight: fight, base: base, sol: sol, edit: null, tried: {}, cur: null, t: 0,
         failedRuns: 0, runs: 0, tapped: false, rewindFrom: 0, lastEdit: null, lastFailed: -1, taps: 0, mashHint: false,
         moment: null, momentDone: false, freezeT: 0, card: null, coachKey: booth ? booth.coachPick(fight.id, sol.wins) : null };
@@ -136,7 +138,9 @@
       fc.cur = sim.run(fc.fight, e);
       fc.t = 0; fc.runs++; g.session.runs++; fc.taps = 0;
       fc.tried[editKey(fc.edit)] = true; fc.lastEdit = fc.edit;
-      fc.moment = fc.cur.winner === 'blue' ? momentOf(fc.base, fc.cur, fc.edit.at) : null;
+      var picked = fc.fight.decisions[fc.edit.decisionIndex].options[fc.edit.option];
+      fc.moment = fc.cur.winner === 'blue' ? momentOf(fc.base, fc.cur, fc.edit.at, picked.freezeUnit) : null;
+      if (fc.moment && picked.freeze) fc.moment.caption = picked.freeze;   // authored caption, same moment
       fc.momentDone = false; fc.freezeT = 0;
       g.tilesFor = -1;
       setState('call'); sfx('call');
@@ -167,7 +171,7 @@
       g.session.fixed++;
       if (g.session.index + 1 < g.session.fights.length) { startFight(g.session.index + 1); return; }
       if (demo) { startSession(); return; }
-      var s = g.session, rank = booth ? booth.rankFor(s.runs, s.time, s.fights.length) : 0;
+      var s = g.session, rank = booth ? booth.rankFor(s.runs, s.time, s.fights.length, s.day) : 0;
       g.entry = rank ? { letters: [0, 0, 0], slot: 0, rank: rank } : null;
       setState('results');
     }
@@ -181,7 +185,9 @@
     // ---------- attract: a bot fixes fights on a loop behind the title ----------
     function attractStep(dt) {
       if (!g.attract) {
-        g.attract = createGame({ fights: allFights, demo: true, sessionFights: allFights.length });
+        var k = attractTurn++ % Math.max(1, allFights.length);
+        var order = allFights.slice(k).concat(allFights.slice(0, k));
+        g.attract = createGame({ fights: order, demo: true, sessionFights: order.length });
         g.attract.startSession(); g.bot = { t: 0, step: 0 };
       }
       var dm = g.attract, b = g.bot;
@@ -265,8 +271,8 @@
     function saveInitials() {
       if (!g.entry || !booth) return;
       var s = g.session;
-      g.lastScore = booth.addScore(initials(), s.runs, s.time, s.fights.length);
-      g.entry = null; setState('board');
+      g.lastScore = booth.addScore(initials(), s.runs, s.time, s.fights.length, s.day);
+      g.entry = null; g.boardFor = { fights: s.fights.length, day: s.day }; setState('board');
     }
     function entryButton(b) {
       if (b.id === 'done') { saveInitials(); return; }
@@ -279,13 +285,14 @@
     function opData() {
       if (!g.op) return null;
       var fights = allFights.map(function (f) {
-        var sol = solver.solve(f), pick = booth ? booth.coachPick(f.id, sol.wins) : null;
-        return { id: f.id, name: f.name, pick: pick, wins: sol.wins.map(function (w) {
+        var sol = solveOnce(f), pick = booth ? booth.coachPick(f.id, sol.wins) : null;
+        return { id: f.id, name: f.name, tier: f.tier, pick: pick, wins: sol.wins.map(function (w) {
           var d = f.decisions[w.decisionIndex]; return { key: w.decision + ':' + w.option, call: callText(d, d.options[w.option]) };
         }) };
       });
       return { stage: g.op.stage, entry: g.op.entry, bad: g.op.bad, note: g.op.note,
-        sessionFights: booth ? booth.sessionFights() : sessionLength(), fights: fights };
+        sessionFights: booth ? booth.sessionFights() : sessionLength(), fights: fights,
+        today: drawFights(allFights, sessionLength(), today()).map(function (f) { return f.name; }).join(' + ') };
     }
     function openOperator() { if (!g.op) { g.op = { stage: 'pin', entry: '', bad: false, note: '' }; g.dragging = false; } }
     function opButton(id) {
@@ -304,8 +311,11 @@
       var m;
       if ((m = /^n(\d)$/.exec(id))) { booth.setSessionFights(+m[1]); op.note = 'Next session: ' + m[1] + ' fight' + (m[1] === '1' ? '' : 's'); }
       else if ((m = /^coach\|([^|]+)\|(.+)$/.exec(id))) { booth.setCoachPick(m[1], m[2] === 'none' ? null : m[2]); op.note = 'Coach\'s call saved'; }
+      else if (id === 'boards') {   // both boards for the current session length, read-only
+        g.op = null; g.idle = 0; g.lastScore = null; g.boardFor = { fights: booth.sessionFights(), day: today() }; setState('board'); return;
+      }
       else if (id === 'clearBoard' || id === 'clearStats') {
-        var what = id === 'clearBoard' ? 'leaderboard' : 'booth stats';
+        var what = id === 'clearBoard' ? 'leaderboards (today and all-time)' : 'booth stats';
         if (op.confirm === id) { booth[id](); op.note = 'Cleared the ' + what; op.confirm = null; }
         else { op.confirm = id; op.note = 'Tap again to clear the ' + what; }
         return;
@@ -342,7 +352,7 @@
       if (g.state === 'title') { startSession(); return; }   // any tap starts: booth players do not aim
       if (g.state === 'results') {
         if (g.entry) { var eb = hitList(BP.screens.initialsButtons(), p); if (eb) entryButton(eb); return; }
-        if (R.inRect(p, BP.screens.boardBtn)) setState('board');
+        if (R.inRect(p, BP.screens.boardBtn)) { g.boardFor = { fights: g.session.fights.length, day: g.session.day }; setState('board'); }
         else if (R.inRect(p, BP.screens.againBtn)) reset();
         return;
       }
@@ -446,14 +456,18 @@
       if (g.state === 'title') {
         v = g.attract ? g.attract.view() : { now: g.now };
         v.now = g.now; v.screen = 'title'; v.attract = !!g.attract;
-        v.top = booth ? booth.board(sessionLength()).slice(0, 5) : [];
+        v.top = booth ? booth.board(sessionLength(), today()).slice(0, 5) : [];
       } else if (g.state === 'results' || g.state === 'board') {
         var s = g.session;
         v = { now: g.now, screen: g.screen };
-        v.results = { fixed: s.fixed, total: s.fights.length, runs: s.runs, time: s.time,
+        if (s) v.results = { fixed: s.fixed, total: s.fights.length, runs: s.runs, time: s.time,
           entry: g.entry ? { text: initials(), slot: g.entry.slot, rank: g.entry.rank } : null };
-        if (g.state === 'board') v.board = { list: booth ? booth.board(s.fights.length) : [], fights: s.fights.length,
-          highlight: g.lastScore ? g.lastScore.id : -1, rank: g.lastScore ? g.lastScore.rank : 0 };
+        if (g.state === 'board') {
+          var bf = g.boardFor || { fights: sessionLength(), day: today() };
+          v.results = v.results || {};
+          v.board = { today: booth ? booth.board(bf.fights, bf.day) : [], all: booth ? booth.board(bf.fights) : [], list: booth ? booth.board(bf.fights, bf.day) : [],
+            day: bf.day, fights: bf.fights, highlight: g.lastScore ? g.lastScore.id : -1, rank: g.lastScore ? g.lastScore.rank : 0 };
+        }
       } else v = playView();
       if (g.op) v.op = opData();
       return v;
@@ -507,9 +521,10 @@
 
   BP.createGame = createGame;
   BP.momentOf = momentOf;
+  BP.drawFights = drawFights;
   BP.boot = boot;
   if (root.document) {
     if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', boot); else boot();
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { createGame: createGame, momentOf: momentOf };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createGame: createGame, momentOf: momentOf, drawFights: drawFights };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -181,7 +181,7 @@
       text(ctx, c[1], x, 360, 96, C.text, 'center', MONO, '800');
     });
     if (r.entry) {
-      text(ctx, 'TOP 10! You are #' + r.entry.rank + '. Enter your initials', W / 2, 475, 44, C.amber, 'center', SANS, '800');
+      text(ctx, 'TOP 10 TODAY! You are #' + r.entry.rank + '. Enter your initials', W / 2, 475, 44, C.amber, 'center', SANS, '800');
       initialsButtons().forEach(function (b) {
         if (b.id === 'done') { button(ctx, { x: b.x, y: b.y, w: b.w, h: b.h, label: b.label }, C.green, '#0c2a16', 56); return; }
         triangle(ctx, b, b.id === 'up');
@@ -193,30 +193,35 @@
         }
       });
     } else {
-      text(ctx, 'Not in the top 10 this time. Fewer runs wins.', W / 2, 560, 44, C.muted, 'center', SANS, '700');
+      text(ctx, 'Not in today\'s top 10 this time. Fewer runs wins.', W / 2, 560, 44, C.muted, 'center', SANS, '700');
       button(ctx, boardBtn, C.panel2, C.text, 52);
       button(ctx, againBtn, C.green, '#0c2a16', 56);
     }
   }
+  // Two boards side by side: TODAY (resets at midnight, what the booth plays for) and ALL-TIME.
   function drawBoard(ctx, v) {
     var b = v.board;
-    text(ctx, 'LEADERBOARD', W / 2, 100, 96, C.amber, 'center', MONO, '800');
-    text(ctx, 'fewest runs, then fastest · ' + b.fights + '-fight sessions', W / 2, 172, 34, C.muted, 'center', SANS, '700');
-    if (!b.list.length) text(ctx, 'No scores yet', W / 2, 480, 56, C.muted, 'center', SANS, '700');
-    b.list.forEach(function (s, i) {
-      var y = 240 + i * 64, me = s.id === b.highlight;
-      rr(ctx, W / 2 - 560, y, 1120, 56, 12); ctx.fillStyle = me ? 'rgba(255,197,66,0.25)' : (i % 2 ? '#191b1f' : '#1e2025'); ctx.fill();
-      if (me) { ctx.strokeStyle = C.amber; ctx.lineWidth = 4; ctx.stroke(); }
-      text(ctx, '#' + (i + 1), W / 2 - 520, y + 30, 38, i < 3 ? C.amber : C.muted, 'left', MONO, '800');
-      text(ctx, s.initials, W / 2 - 330, y + 30, 42, C.text, 'left', MONO, '800');
-      text(ctx, '▶ ' + s.runs + (s.runs === 1 ? ' run' : ' runs'), W / 2 + 80, y + 30, 38, C.green, 'left', MONO, '700');
-      text(ctx, '⏱ ' + clock(s.time), W / 2 + 520, y + 30, 38, C.text, 'right', MONO, '700');
+    text(ctx, 'LEADERBOARD', W / 2, 92, 92, C.amber, 'center', MONO, '800');
+    text(ctx, 'fewest runs, then fastest · ' + b.fights + '-fight sessions', W / 2, 160, 32, C.muted, 'center', SANS, '700');
+    [['TODAY', b.today, W / 2 - 900], ['ALL-TIME', b.all, W / 2 + 30]].forEach(function (col) {
+      var x0 = col[2], list = col[1] || [];
+      text(ctx, col[0], x0 + 435, 218, 42, col[0] === 'TODAY' ? C.green : C.blue, 'center', MONO, '800');
+      if (!list.length) text(ctx, 'No scores yet', x0 + 435, 420, 44, C.muted, 'center', SANS, '700');
+      list.forEach(function (s, i) {
+        var y = 250 + i * 62, me = s.id === b.highlight;
+        rr(ctx, x0, y, 870, 54, 12); ctx.fillStyle = me ? 'rgba(255,197,66,0.25)' : (i % 2 ? '#191b1f' : '#1e2025'); ctx.fill();
+        if (me) { ctx.strokeStyle = C.amber; ctx.lineWidth = 4; ctx.stroke(); }
+        text(ctx, '#' + (i + 1), x0 + 24, y + 29, 34, i < 3 ? C.amber : C.muted, 'left', MONO, '800');
+        text(ctx, s.initials, x0 + 150, y + 29, 38, C.text, 'left', MONO, '800');
+        text(ctx, '▶ ' + s.runs + (s.runs === 1 ? ' run' : ' runs'), x0 + 380, y + 29, 34, C.green, 'left', MONO, '700');
+        text(ctx, '⏱ ' + clock(s.time), x0 + 846, y + 29, 34, C.text, 'right', MONO, '700');
+      });
     });
     button(ctx, boardAgainBtn, C.green, '#0c2a16', 56);
   }
 
   // ---------- operator panel ----------
-  var OP = { x: 210, y: 70, w: 1500, h: 940 };
+  var OP = { x: 160, y: 30, w: 1600, h: 1000 };
   function opButtons(op) {
     if (!op) return [];
     var out = [{ id: 'close', x: OP.x + OP.w - 220, y: OP.y + 24, w: 190, h: 80, label: 'CLOSE' }];
@@ -232,15 +237,16 @@
     [1, 2, 3].forEach(function (n) {
       out.push({ id: 'n' + n, x: OP.x + 520 + (n - 1) * 150, y: OP.y + 140, w: 130, h: 80, label: String(n), on: op.sessionFights === n });
     });
-    op.fights.forEach(function (f, fi) {
-      var y = OP.y + 290 + fi * 150;
-      out.push({ id: 'coach|' + f.id + '|none', x: OP.x + 40, y: y + 46, w: 180, h: 80, label: 'None', on: !f.pick });
+    op.fights.forEach(function (f, fi) {   // one row per fight: name, then None and each fix (up to 3)
+      var y = OP.y + 290 + fi * 98, bw = f.wins.length > 2 ? 330 : 500;
+      out.push({ id: 'coach|' + f.id + '|none', x: OP.x + 400, y: y, w: 130, h: 80, label: 'None', on: !f.pick });
       f.wins.forEach(function (w, wi) {
-        out.push({ id: 'coach|' + f.id + '|' + w.key, x: OP.x + 240 + wi * 600, y: y + 46, w: 580, h: 80, label: w.call, on: f.pick === w.key });
+        out.push({ id: 'coach|' + f.id + '|' + w.key, x: OP.x + 550 + wi * (bw + 20), y: y, w: bw, h: 80, label: w.call, on: f.pick === w.key });
       });
     });
-    out.push({ id: 'clearBoard', x: OP.x + 40, y: OP.y + OP.h - 120, w: 440, h: 86, label: 'Clear leaderboard' });
-    out.push({ id: 'clearStats', x: OP.x + 500, y: OP.y + OP.h - 120, w: 440, h: 86, label: 'Clear booth stats' });
+    out.push({ id: 'boards', x: OP.x + 40, y: OP.y + OP.h - 110, w: 440, h: 86, label: 'Show boards' });
+    out.push({ id: 'clearBoard', x: OP.x + 500, y: OP.y + OP.h - 110, w: 440, h: 86, label: 'Clear leaderboards' });
+    out.push({ id: 'clearStats', x: OP.x + 960, y: OP.y + OP.h - 110, w: 300, h: 86, label: 'Clear stats' });
     return out;
   }
   function drawOperator(ctx, op, now) {
@@ -254,9 +260,11 @@
       text(ctx, 'Fights per session', OP.x + 40, OP.y + 180, 38, C.text, 'left', SANS, '800');
       text(ctx, 'COACH\'S CALL per fight (the badge shows when a player\'s fix matches)', OP.x + 40, OP.y + 260, 30, C.muted, 'left', SANS, '700');
       op.fights.forEach(function (f, fi) {
-        text(ctx, f.id.replace('-', '_') + '  ' + f.name, OP.x + 40, OP.y + 310 + fi * 150, 32, C.text, 'left', MONO, '800');
+        text(ctx, f.name, OP.x + 40, OP.y + 316 + fi * 98, 32, C.text, 'left', SANS, '800');
+        text(ctx, 'tier ' + f.tier, OP.x + 300, OP.y + 316 + fi * 98, 26, C.muted, 'left', MONO, '700');
       });
-      if (op.note) text(ctx, op.note, OP.x + OP.w - 40, OP.y + OP.h - 77, 30, C.amber, 'right', SANS, '800');
+      if (op.today) text(ctx, 'Today\'s fights: ' + op.today, OP.x + OP.w - 40, OP.y + 180, 30, C.muted, 'right', SANS, '700');
+      if (op.note) text(ctx, op.note, OP.x + OP.w - 40, OP.y + OP.h - 67, 30, C.amber, 'right', SANS, '800');
     }
     opButtons(op).forEach(function (b) {
       rr(ctx, b.x, b.y, b.w, b.h, 14);
