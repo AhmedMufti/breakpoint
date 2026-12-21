@@ -6,16 +6,16 @@
   var fight = {
     id: 'fight-02', tier: 2, name: 'The Trap', seed: 'bp-fight-02',
     units: [
-      { id: 'b-tank', team: 'blue', role: 'tank', x: 380, y: 310 },
-      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 360, y: 230, dmg: 140 },
-      { id: 'b-marks', team: 'blue', role: 'marksman', x: 270, y: 380, dmg: 200 },
-      { id: 'b-mage', team: 'blue', role: 'mage', x: 270, y: 250 },
-      { id: 'b-support', team: 'blue', role: 'support', x: 210, y: 315, healAmt: 65 },
-      { id: 'r-tank', team: 'red', role: 'tank', x: 820, y: 310, hp: 725 },
-      { id: 'r-fighter', team: 'red', role: 'fighter', x: 840, y: 230, hp: 600 },
-      { id: 'r-marks', team: 'red', role: 'marksman', x: 930, y: 380, dmg: 150 },
-      { id: 'r-mage', team: 'red', role: 'mage', x: 930, y: 250, blastDmg: 340, blastR: 155, blastDelay: 0.9 },
-      { id: 'r-support', team: 'red', role: 'support', x: 990, y: 315, healAmt: 55 }
+      { id: 'b-tank', team: 'blue', role: 'tank', x: 388, y: 311 },
+      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 366, y: 223, dmg: 140 },
+      { id: 'b-marks', team: 'blue', role: 'marksman', x: 267, y: 388, dmg: 200 },
+      { id: 'b-mage', team: 'blue', role: 'mage', x: 267, y: 245 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 201, y: 317, healAmt: 65 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 812, y: 311, hp: 725 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 834, y: 223, hp: 600 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 933, y: 388, dmg: 150 },
+      { id: 'r-mage', team: 'red', role: 'mage', x: 933, y: 245, blastDmg: 340, blastR: 155, blastDelay: 0.9 },
+      { id: 'r-support', team: 'red', role: 'support', x: 999, y: 317, healAmt: 55 }
     ],
     script: [
       { at: 2.2, unit: 'r-mage', set: { cast: { x: 540, y: 300 } } },
@@ -34,7 +34,7 @@
         { label: 'Wait 1s', icon: 'wait', orders: go(3.0), call: 'WAIT 1 SECOND, THEN GO',
           why: 'Their blast hit empty ground, then we fought them while it recharged.' },
         { label: 'Wait 3s', icon: 'wait', orders: go(5.0), call: 'WAIT 3 SECONDS',
-          failWhy: 'We waited too long: their blast was ready again and hit all five.' }
+          failWhy: 'We waited too long: their blast was ready again and hit us all.' }
       ] },
       { id: 'hold', at: 4.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },

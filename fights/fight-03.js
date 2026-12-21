@@ -6,16 +6,16 @@
     id: 'fight-03', tier: 3, name: 'The Dive', seed: 'bp-fight-03',
     tells: [{ type: 'aim', unit: 'r-fighter' }],
     units: [
-      { id: 'b-tank', team: 'blue', role: 'tank', x: 380, y: 320, hp: 950, shieldAmt: 210 },
-      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 370, y: 480, dmg: 140 },
-      { id: 'b-marks', team: 'blue', role: 'marksman', x: 230, y: 180, hp: 350, dmg: 240 },
-      { id: 'b-mage', team: 'blue', role: 'mage', x: 260, y: 440 },
-      { id: 'b-support', team: 'blue', role: 'support', x: 190, y: 360, healAmt: 60 },
-      { id: 'r-tank', team: 'red', role: 'tank', x: 820, y: 400, hp: 850 },
-      { id: 'r-fighter', team: 'red', role: 'fighter', x: 780, y: 50, hp: 875, dmg: 220, speed: 205 },
-      { id: 'r-marks', team: 'red', role: 'marksman', x: 950, y: 480 },
-      { id: 'r-mage', team: 'red', role: 'mage', x: 940, y: 340 },
-      { id: 'r-support', team: 'red', role: 'support', x: 1010, y: 400, healAmt: 60 }
+      { id: 'b-tank', team: 'blue', role: 'tank', x: 389, y: 316, hp: 950, shieldAmt: 210 },
+      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 378, y: 492, dmg: 140 },
+      { id: 'b-marks', team: 'blue', role: 'marksman', x: 224, y: 162, hp: 350, dmg: 240 },
+      { id: 'b-mage', team: 'blue', role: 'mage', x: 257, y: 448 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 180, y: 360, healAmt: 60 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 812, y: 407, hp: 850 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 768, y: 40, hp: 875, dmg: 220, speed: 205 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 955, y: 495 },
+      { id: 'r-mage', team: 'red', role: 'mage', x: 944, y: 341 },
+      { id: 'r-support', team: 'red', role: 'support', x: 1021, y: 407, healAmt: 60 }
     ],
     script: [
       { at: 0.4, unit: 'red', set: { mode: 'engage' } },
