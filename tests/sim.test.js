@@ -62,3 +62,24 @@ test('fights are well formed: 3 tiers, 2-3 decisions, at most 3 options each, id
     assert.strictEqual(new Set(f.units.map(u => u.id)).size, 10);
   }
 });
+
+test('cross-fight gates pass: fixes are spread out, wins convincing, options distinct', () => {
+  const g = solver.gates(fights);
+  assert.ok(g.ok, g.problems.join('\n'));
+  const firstSpot = g.solutions.filter(s => s.wins.some(w => w.decisionIndex === 0 && w.option === 1));
+  assert.ok(firstSpot.length <= 1);
+  for (const s of g.solutions) for (const w of s.wins) assert.ok(w.margin.blueAlive >= 3 || w.margin.blueHp >= 0.30, s.fight);
+});
+
+test('the gates catch the old exploits: same fix spot everywhere, and two options that play out the same', () => {
+  const clone = f => JSON.parse(JSON.stringify(f));
+  const f1 = clone(fights[0]);
+  const d = f1.decisions[0];
+  [d.options[1], d.options[2]] = [d.options[2], d.options[1]];   // healer back to option 2
+  const f1b = clone(f1); f1b.id = 'fight-01b';
+  const g = solver.gates([f1, f1b]);
+  assert.ok(g.problems.some(p => /first breakpoint, first option wins in 2 fights/.test(p)), g.problems.join('\n'));
+  const dup = clone(fights[1]);
+  dup.decisions[0].options[2] = clone(dup.decisions[0].options[1]); dup.decisions[0].options[2].label = 'Copy';
+  assert.ok(solver.solve(dup).problems.some(p => /plays out exactly like/.test(p)));
+});
