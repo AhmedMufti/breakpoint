@@ -30,13 +30,38 @@
   function tx(t) { return L.track.x + Math.max(0, Math.min(1, t / L.span)) * L.track.w; }
   function tFromX(x) { return Math.max(0, Math.min(L.span, (x - L.track.x) / L.track.w * L.span)); }
   function diamondPos(d) { return { x: tx(d.at), y: L.gutter.y + 46 }; }
+  // Option tiles sit in a band at the top or bottom of the arena, with the decision's question above them.
+  var TILE = { w: 330, h: 190, gap: 30, q: 64 };
+  function tileBand(top) {
+    var y = top ? L.arena.y + 14 : L.arena.y + L.arena.h - TILE.h - TILE.q - 24;
+    return { y: y, h: TILE.q + TILE.h + 10 };
+  }
   function tileRects(n, top) {
-    var w = 330, h = 210, gap = 30, total = n * w + (n - 1) * gap;
-    var x0 = L.arena.x + (L.arena.w - total) / 2, y = top ? L.arena.y + 40 : L.arena.y + L.arena.h - h - 30;
+    var total = n * TILE.w + (n - 1) * TILE.gap;
+    var x0 = L.arena.x + (L.arena.w - total) / 2, y = tileBand(top).y + TILE.q;
     var out = [];
-    for (var i = 0; i < n; i++) out.push({ x: x0 + i * (w + gap), y: y, w: w, h: h });
+    for (var i = 0; i < n; i++) out.push({ x: x0 + i * (TILE.w + TILE.gap), y: y, w: TILE.w, h: TILE.h });
     return out;
   }
+  // Pick the band that hides the least: the units this decision is about count most, then units a fight's
+  // tells point at (e.g. a diver and its victim), then everyone else. Ties: away from the decided units.
+  function tilesTopFor(frame, idx, units, important) {
+    important = important || [];
+    function covered(top) {
+      var bnd = tileBand(top), n = 0;
+      frame.forEach(function (f, k) {
+        var y = wy(f.y), r = units[k].radius * S * 0.7;   // hidden if most of the disc is under the band
+        if (!f.alive || y + r <= bnd.y || y - r >= bnd.y + bnd.h) return;
+        n += idx.indexOf(k) >= 0 ? 20 : (important.indexOf(k) >= 0 ? 6 : 1);
+      });
+      return n;
+    }
+    var top = covered(true), bottom = covered(false);
+    if (top !== bottom) return top < bottom;
+    var my = 0; idx.forEach(function (k) { my += frame[k].y; });
+    return idx.length ? my / idx.length > sim.WORLD.h * 0.5 : false;
+  }
+
   var startBtn = { x: W / 2 - 260, y: 640, w: 520, h: 130 };
   var againBtn = { x: W / 2 - 260, y: 820, w: 520, h: 120 };
   function inRect(p, r) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
@@ -145,11 +170,9 @@
     var a = L.arena;
     rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.fillStyle = '#1d2024'; ctx.fill();
     ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
-    // editor-style rows + line numbers down the left edge
-    ctx.fillStyle = 'rgba(255,255,255,0.025)';
+    // faint editor-style rows (no line numbers: they read as noise to non-coders)
+    ctx.fillStyle = 'rgba(255,255,255,0.018)';
     for (var row = 0; row < 31; row++) if (row % 2) ctx.fillRect(a.x, a.y + row * 24, a.w, 24);
-    ctx.font = '500 15px ' + MONO; ctx.fillStyle = '#4a4e55'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (var n = 0; n < 31; n++) ctx.fillText(String(n + 1), a.x + 34, a.y + n * 24 + 12);
     // two home pads and a centre line
     ctx.globalAlpha = 0.16;
     ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(wx(160), wy(310), 230, 0, Math.PI * 2); ctx.fill();
@@ -157,6 +180,11 @@
     ctx.globalAlpha = 1;
     ctx.setLineDash([14, 14]); ctx.strokeStyle = '#33373d'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(wx(600), a.y + 10); ctx.lineTo(wx(600), a.y + a.h - 10); ctx.stroke(); ctx.setLineDash([]);
+    // who is who, in words (no team logos)
+    ctx.globalAlpha = 0.5;
+    text(ctx, 'YOU', a.x + 30, a.y + 116, 46, C.blue, 'left', MONO, '800');
+    text(ctx, 'ENEMY', a.x + a.w - 30, a.y + 116, 46, C.red, 'right', MONO, '800');
+    ctx.globalAlpha = 1;
     ctx.restore();
     ctx.strokeStyle = C.line; ctx.lineWidth = 2; rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.stroke();
   }
@@ -170,7 +198,15 @@
     // ghost of the original losing timeline
     if (v.ghost) {
       var gf = frameAt(v.ghost, t);
-      gf.forEach(function (g, k) { if (g.alive) unitDisc(ctx, units[k].team, units[k].role, wx(g.x), wy(g.y), units[k].radius * S * 1.25, 0.55, true); });
+      gf.forEach(function (g, k) {
+        var gx = wx(g.x), gy = wy(g.y), gr = units[k].radius * S * 1.25;
+        if (g.alive) unitDisc(ctx, units[k].team, units[k].role, gx, gy, gr, 0.85, true);
+        else if (units[k].team === 'blue' && fr[k].alive) { // died in the old run, alive now: say so
+          ctx.save(); ctx.globalAlpha = 0.8; ctx.strokeStyle = C.white; ctx.lineWidth = 3; ctx.setLineDash([6, 6]);
+          ctx.beginPath(); ctx.arc(gx, gy, gr, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+          text(ctx, '✖', gx, gy, 30, C.white, 'center', SANS, '900'); ctx.restore();
+        }
+      });
     }
 
     // telegraphed blasts
@@ -196,7 +232,20 @@
         var s = fr[e.from], d = fr[e.to];
         ctx.strokeStyle = 'rgba(109,255,160,' + (0.9 * (1 - age)) + ')'; ctx.lineWidth = 10;
         ctx.beginPath(); ctx.moveTo(wx(s.x), wy(s.y)); ctx.lineTo(wx(d.x), wy(d.y)); ctx.stroke();
-        text(ctx, '+', wx(d.x) + 30, wy(d.y) - 40 - age * 30, 44, 'rgba(109,255,160,' + (1 - age) + ')', 'center', SANS, '900');
+      }
+    });
+    // heal numbers float longer and big, so a busy healer is obvious evidence
+    eventsBetween(run, t - 0.8, t).forEach(function (e) {
+      if (e.type !== 'heal') return;
+      var age = (t - e.t) / 0.8, d = fr[e.to], big = e.amt >= 150;
+      ctx.save(); ctx.globalAlpha = 1 - age; ctx.lineWidth = 6; ctx.strokeStyle = '#06210f';
+      ctx.font = '900 ' + (big ? 54 : 36) + 'px ' + SANS; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      var hx = wx(d.x) + 34, hy = wy(d.y) - 52 - age * 46;
+      ctx.strokeText('+' + e.amt, hx, hy); ctx.fillStyle = C.heal; ctx.fillText('+' + e.amt, hx, hy); ctx.restore();
+    });
+    eventsBetween(run, t - 0.3, t).forEach(function (e) {
+      var age = (t - e.t) / 0.3;
+      if (e.type === 'heal') {
       } else if (e.type === 'hit' && age < 0.6) {
         var p1 = fr[e.from], p2 = fr[e.to];
         var col = units[e.from].team === 'blue' ? '255,255,255' : '255,120,130';
@@ -207,6 +256,17 @@
         ctx.strokeStyle = 'rgba(155,231,255,' + (1 - age) + ')'; ctx.lineWidth = 6;
         ctx.beginPath(); ctx.arc(wx(sd.x), wy(sd.y), 60 + age * 30, 0, Math.PI * 2); ctx.stroke();
       }
+    });
+
+    // tells: an enemy's aim line, e.g. a diver heading for our backline
+    (v.fight && v.fight.tells || []).forEach(function (tl) {
+      if (tl.type !== 'aim') return;
+      var k = -1; units.forEach(function (u, i) { if (u.id === tl.unit) k = i; });
+      if (k < 0 || !fr[k].alive || fr[k].target < 0 || !fr[fr[k].target].alive) return;
+      var s0 = fr[k], s1 = fr[s0.target];
+      ctx.strokeStyle = 'rgba(255,79,94,0.85)'; ctx.lineWidth = 6; ctx.setLineDash([18, 12]);
+      ctx.beginPath(); ctx.moveTo(wx(s0.x), wy(s0.y)); ctx.lineTo(wx(s1.x), wy(s1.y)); ctx.stroke(); ctx.setLineDash([]);
+      text(ctx, '⚠', wx(s1.x) - 46, wy(s1.y) - 46, 40, C.red, 'center', SANS, '900');
     });
 
     // focus line for the highlighted unit(s)
@@ -242,12 +302,14 @@
   function drawWatches(ctx, v) {
     var p = L.watches;
     rr(ctx, p.x, p.y, p.w, p.h, 14); ctx.fillStyle = C.panel; ctx.fill();
-    text(ctx, 'WATCHES', p.x + 24, p.y + 32, 22, C.muted, 'left', MONO, '700');
+    text(ctx, 'HP', p.x + 24, p.y + 32, 24, C.muted, 'left', MONO, '800');
+    text(ctx, 'YOU', p.x + p.w - 24, p.y + 32, 24, C.blue, 'right', MONO, '800');
+    text(ctx, 'ENEMY', p.x + p.w - 24, p.y + 80 + 5 * 64 + 4, 24, C.red, 'right', MONO, '800');
     if (!v.run) return;
     var fr = frameAt(v.run, v.t), units = v.run.units;
     var order = units.map(function (u, k) { return k; });
     order.forEach(function (k, row) {
-      var u = units[k], f = fr[k], y = p.y + 84 + row * 64 + (u.team === 'red' ? 14 : 0);
+      var u = units[k], f = fr[k], y = p.y + 84 + row * 64 + (u.team === 'red' ? 40 : 0);
       unitDisc(ctx, u.team, u.role, p.x + 44, y, 22, f.alive ? 1 : 0.3, false);
       var bx = p.x + 82, bw = p.w - 110, frac = Math.max(0, f.hp / u.maxHp);
       ctx.fillStyle = '#15171a'; rr(ctx, bx, y - 13, bw, 26, 6); ctx.fill();
@@ -261,6 +323,7 @@
       if ((v.highlight || []).indexOf(k) >= 0) { ctx.strokeStyle = C.amber; ctx.lineWidth = 3; rr(ctx, p.x + 12, y - 28, p.w - 24, 56, 10); ctx.stroke(); }
     });
     ctx.fillStyle = C.line; ctx.fillRect(p.x + 20, p.y + 80 + 5 * 64 - 14, p.w - 40, 2);
+    if (!v.run) return;
   }
 
   function drawTimeline(ctx, v) {
@@ -302,19 +365,34 @@
     (v.breakpoints || []).forEach(function (bp) {
       var p = diamondPos(bp.decision), pulse = 0.5 + 0.5 * Math.sin(v.now * 5 + bp.index);
       var r = bp.pulse ? 26 + pulse * 7 : 26;
-      if (bp.pulse) { ctx.globalAlpha = 0.25 + 0.25 * pulse; ctx.fillStyle = bp.hint ? C.green : C.amber; diamond(ctx, p.x, p.y, r + 16); ctx.fill(); ctx.globalAlpha = 1; }
-      ctx.fillStyle = bp.changed ? C.green : C.amber; diamond(ctx, p.x, p.y, r); ctx.fill();
+      if (bp.pulse || bp.hint) { ctx.globalAlpha = 0.25 + 0.25 * pulse; ctx.fillStyle = bp.hint ? C.green : C.amber; diamond(ctx, p.x, p.y, r + 16); ctx.fill(); ctx.globalAlpha = 1; }
+      // states: amber = untouched, white with a dot = changed but not run yet, green tick = BUILD PASSED,
+      // red cross badge = a change here already failed (whole diamond red when nothing is left to try)
+      var fill = bp.passed ? C.green : (bp.pending ? C.white : (bp.exhausted ? '#7a2b33' : C.amber));
+      ctx.fillStyle = fill; diamond(ctx, p.x, p.y, r); ctx.fill();
       ctx.strokeStyle = bp.selected ? C.white : '#1b1d20'; ctx.lineWidth = bp.selected ? 6 : 4; diamond(ctx, p.x, p.y, r); ctx.stroke();
-      if (bp.changed) { ctx.strokeStyle = '#0d3b1d'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(p.x - 11, p.y); ctx.lineTo(p.x - 3, p.y + 9); ctx.lineTo(p.x + 12, p.y - 9); ctx.stroke(); }
+      if (bp.passed) { ctx.strokeStyle = '#0d3b1d'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(p.x - 11, p.y); ctx.lineTo(p.x - 3, p.y + 9); ctx.lineTo(p.x + 12, p.y - 9); ctx.stroke(); }
+      else if (bp.pending) { ctx.fillStyle = C.blueDark; ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI * 2); ctx.fill(); }
+      if (bp.failed && !bp.passed) {
+        var bx = p.x + r * 0.75, by = p.y - r * 0.75;
+        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(bx, by, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = C.white; ctx.lineWidth = 4; ctx.beginPath();
+        ctx.moveTo(bx - 6, by - 6); ctx.lineTo(bx + 6, by + 6); ctx.moveTo(bx + 6, by - 6); ctx.lineTo(bx - 6, by + 6); ctx.stroke();
+      }
       ctx.fillStyle = 'rgba(255,197,66,0.35)'; ctx.fillRect(p.x - 1, p.y + r, 2, L.track.y - p.y - r);
     });
     // run button
+    // RUN is dim until a change is picked, then glows and pulses as the obvious next action
     var rb = L.run, live = v.runReady, glow = live ? 0.5 + 0.5 * Math.sin(v.now * 6) : 0;
-    if (live) { ctx.globalAlpha = 0.3 * glow; rr(ctx, rb.x - 10, rb.y - 10, rb.w + 20, rb.h + 20, 26); ctx.fillStyle = C.green; ctx.fill(); ctx.globalAlpha = 1; }
-    rr(ctx, rb.x, rb.y, rb.w, rb.h, 20); ctx.fillStyle = live ? C.green : '#2a3a2f'; ctx.fill();
-    ctx.fillStyle = live ? '#0c2a16' : '#4c6152';
+    if (live) {
+      ctx.globalAlpha = 0.35 + 0.4 * glow; var gw = 8 + glow * 14;
+      rr(ctx, rb.x - gw, rb.y - gw, rb.w + 2 * gw, rb.h + 2 * gw, 30); ctx.fillStyle = C.green; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    rr(ctx, rb.x, rb.y, rb.w, rb.h, 20); ctx.fillStyle = live ? '#62f08f' : '#1f2722'; ctx.fill();
+    if (live) { ctx.strokeStyle = C.white; ctx.lineWidth = 4; ctx.stroke(); }
+    ctx.fillStyle = live ? '#0c2a16' : '#34423a';
     ctx.beginPath(); ctx.moveTo(rb.x + 70, rb.y + 50); ctx.lineTo(rb.x + 140, rb.y + 95); ctx.lineTo(rb.x + 70, rb.y + 140); ctx.closePath(); ctx.fill();
-    text(ctx, 'RUN', rb.x + 170, rb.y + rb.h / 2 + 4, 76, live ? '#0c2a16' : '#4c6152', 'left', MONO, '800');
+    text(ctx, 'RUN', rb.x + 170, rb.y + rb.h / 2 + 4, 76, live ? '#0c2a16' : '#34423a', 'left', MONO, '800');
   }
 
   // ---------- option tiles ----------
@@ -360,19 +438,29 @@
 
   function drawTiles(ctx, v) {
     if (!v.tiles) return;
-    var rects = tileRects(v.tiles.options.length, v.tiles.top);
-    ctx.fillStyle = 'rgba(10,11,13,0.55)'; ctx.fillRect(L.arena.x, rects[0].y - 26, L.arena.w, rects[0].h + 52);
+    var rects = tileRects(v.tiles.options.length, v.tiles.top), band = tileBand(v.tiles.top);
+    ctx.fillStyle = 'rgba(10,11,13,0.72)'; ctx.fillRect(L.arena.x, band.y - 8, L.arena.w, band.h + 16);
+    if (v.tiles.question) text(ctx, v.tiles.question, L.arena.x + L.arena.w / 2, band.y + TILE.q / 2 - 2, 42, C.amber, 'center', SANS, '800');
     v.tiles.options.forEach(function (o, i) {
       var r = rects[i], isDefault = i === v.tiles.defaultIndex, chosen = i === v.tiles.chosen && !isDefault;
+      var tried = v.tiles.tried && v.tiles.tried.indexOf(i) >= 0;
+      ctx.save(); if (tried) ctx.globalAlpha = 0.45;
       rr(ctx, r.x, r.y, r.w, r.h, 22);
       ctx.fillStyle = chosen ? '#16402a' : C.panel2; ctx.fill();
-      ctx.lineWidth = chosen ? 8 : 4; ctx.strokeStyle = chosen ? C.green : (isDefault ? '#555a61' : C.amber); ctx.stroke();
-      icon(ctx, o.icon, r.x + r.w / 2, r.y + 82, 110);
-      text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 40, 44, isDefault ? C.muted : C.text, 'center', SANS, '800');
-      if (isDefault) { text(ctx, '↺', r.x + 30, r.y + 32, 32, C.muted, 'center', SANS, '800'); }
-      if (v.tiles.tried && v.tiles.tried.indexOf(i) >= 0) {
-        ctx.strokeStyle = C.red; ctx.lineWidth = 7; ctx.beginPath();
-        ctx.moveTo(r.x + r.w - 46, r.y + 20); ctx.lineTo(r.x + r.w - 20, r.y + 46); ctx.moveTo(r.x + r.w - 20, r.y + 20); ctx.lineTo(r.x + r.w - 46, r.y + 46); ctx.stroke();
+      ctx.lineWidth = chosen ? 8 : 4; ctx.strokeStyle = chosen ? C.green : (isDefault ? '#9aa0a8' : (tried ? C.red : C.amber));
+      if (isDefault) ctx.setLineDash([14, 10]);
+      ctx.stroke(); ctx.setLineDash([]);
+      icon(ctx, o.icon, r.x + r.w / 2, r.y + 76, 100);
+      text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 36, 42, C.text, 'center', SANS, '800');
+      ctx.restore();
+      if (isDefault) { // the call the team made: labelled, not greyed out
+        rr(ctx, r.x + 14, r.y + 12, 118, 34, 10); ctx.fillStyle = '#3a3d42'; ctx.fill();
+        text(ctx, 'CURRENT', r.x + 73, r.y + 30, 20, C.text, 'center', MONO, '800');
+      }
+      if (tried) {
+        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(r.x + r.w - 34, r.y + 34, 22, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = C.white; ctx.lineWidth = 6; ctx.beginPath();
+        ctx.moveTo(r.x + r.w - 43, r.y + 25); ctx.lineTo(r.x + r.w - 25, r.y + 43); ctx.moveTo(r.x + r.w - 25, r.y + 25); ctx.lineTo(r.x + r.w - 43, r.y + 43); ctx.stroke();
       }
       if (v.tiles.hint === i) { ctx.strokeStyle = 'rgba(79,214,122,' + (0.5 + 0.5 * Math.sin(v.now * 6)) + ')'; ctx.lineWidth = 6; rr(ctx, r.x - 10, r.y - 10, r.w + 20, r.h + 20, 28); ctx.stroke(); }
     });
@@ -387,13 +475,14 @@
     ctx.fill(); ctx.stroke(); ctx.restore();
   }
 
-  function banner(ctx, msg, color, dark, sub, k) {
-    var a = L.arena, h = 170, y = a.y + a.h / 2 - h / 2;
+  function banner(ctx, msg, color, dark, sub, k, why) {
+    var a = L.arena, h = why ? 250 : 170, y = a.y + a.h / 2 - h / 2;
     ctx.save(); ctx.globalAlpha = Math.min(1, k * 4);
     ctx.fillStyle = dark; ctx.fillRect(a.x, y, a.w, h);
     ctx.fillStyle = color; ctx.fillRect(a.x, y, 14, h); ctx.fillRect(a.x, y, a.w, 6); ctx.fillRect(a.x, y + h - 6, a.w, 6);
-    text(ctx, msg, a.x + a.w / 2, y + (sub ? 66 : h / 2), 76, C.white, 'center', MONO, '800');
-    if (sub) text(ctx, sub, a.x + a.w / 2, y + 128, 30, 'rgba(255,255,255,0.75)', 'center', MONO, '600');
+    text(ctx, msg, a.x + a.w / 2, y + (sub || why ? 66 : h / 2), 76, C.white, 'center', MONO, '800');
+    if (why) { ctx.globalAlpha = Math.min(1, Math.max(0, (k - 0.35) * 3)); text(ctx, why, a.x + a.w / 2, y + 140, 36, C.white, 'center', SANS, '700'); ctx.globalAlpha = Math.min(1, k * 4); }
+    if (sub) text(ctx, sub, a.x + a.w / 2, y + (why ? 206 : 128), 30, 'rgba(255,255,255,0.75)', 'center', MONO, '600');
     ctx.restore();
   }
 
@@ -403,6 +492,20 @@
       rr(ctx, a.x + 56, a.y + 16, 190, 50, 10); ctx.fillStyle = 'rgba(255,197,66,0.18)'; ctx.fill();
       ctx.fillStyle = C.amber; ctx.fillRect(a.x + 76, a.y + 28, 9, 26); ctx.fillRect(a.x + 92, a.y + 28, 9, 26);
       text(ctx, 'PAUSED', a.x + 116, a.y + 42, 26, C.amber, 'left', MONO, '800');
+    }
+    if (v.instruction) {
+      var it = v.instruction, iw = 900, ix = a.x + a.w / 2;
+      var col = it.tone === 'go' ? C.green : (it.tone === 'hint' ? C.green : (it.tone === 'retry' ? '#ff8a94' : C.text));
+      var iy = a.y + a.h - 90;   // bottom of the arena: keeps the top (where healers and divers sit) clear
+      rr(ctx, ix - iw / 2, iy, iw, 70, 16); ctx.fillStyle = 'rgba(10,11,13,0.86)'; ctx.fill();
+      ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.stroke();
+      text(ctx, it.text, ix, iy + 36, 40, col, 'center', SANS, '800');
+    }
+    if (v.ghost && !v.banner) {
+      rr(ctx, a.x + 20, a.y + a.h - 70, 430, 50, 12); ctx.fillStyle = 'rgba(10,11,13,0.8)'; ctx.fill();
+      ctx.setLineDash([8, 7]); ctx.strokeStyle = C.white; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(a.x + 50, a.y + a.h - 45, 14, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      text(ctx, '= where they were last run', a.x + 76, a.y + a.h - 44, 24, C.text, 'left', SANS, '700');
     }
     if (v.speedLabel) {
       rr(ctx, a.x + a.w - 250, a.y + 16, 230, 54, 10); ctx.fillStyle = v.slowmo ? 'rgba(255,197,66,0.9)' : 'rgba(56,182,255,0.25)'; ctx.fill();
@@ -414,7 +517,7 @@
       if (b.kind === 'failed') banner(ctx, '✖ Tests failed', C.red, 'rgba(90,14,22,0.94)', b.sub, b.k);
       if (b.kind === 'passed') {
         ctx.save(); ctx.globalAlpha = Math.max(0, 0.45 - b.k * 0.6); ctx.fillStyle = C.green; ctx.fillRect(0, 0, W, H); ctx.restore();
-        banner(ctx, '✔ BUILD PASSED', C.green, 'rgba(12,58,30,0.95)', b.sub, b.k);
+        banner(ctx, '✔ BUILD PASSED', C.green, 'rgba(12,58,30,0.95)', b.sub, b.k, b.why);
       }
     }
   }
@@ -469,7 +572,7 @@
   }
 
   var api = { W: W, H: H, C: C, L: L, draw: draw, frameAt: frameAt, tx: tx, tFromX: tFromX, diamondPos: diamondPos,
-    tileRects: tileRects, inRect: inRect, startBtn: startBtn, againBtn: againBtn };
+    tileRects: tileRects, tileBand: tileBand, tilesTopFor: tilesTopFor, inRect: inRect, startBtn: startBtn, againBtn: againBtn };
   BP.render = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
