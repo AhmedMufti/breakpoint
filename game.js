@@ -120,10 +120,10 @@
     }
 
     function hitDiamond(p) {
-      var fc = g.fc, best = -1;
+      var fc = g.fc, best = -1, bestD = 70;
       fc.fight.decisions.forEach(function (d, i) {
-        var q = R.diamondPos(d);
-        if (Math.abs(p.x - q.x) + Math.abs(p.y - q.y) < 70) best = i;
+        var q = R.diamondPos(d), dd = Math.abs(p.x - q.x) + Math.abs(p.y - q.y);
+        if (dd < bestD) { bestD = dd; best = i; }
       });
       return best;
     }

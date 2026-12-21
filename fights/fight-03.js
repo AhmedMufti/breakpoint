@@ -26,15 +26,15 @@
         { label: 'Guard', icon: 'guard', orders: [{ at: 1.4, unit: 'b-tank', set: { target: 'guard:b-marks' } }] },
         { label: 'Healer', icon: 'focus-support', orders: [{ at: 1.4, unit: 'b-tank', set: { target: 'role:support' } }] }
       ] },
-      { id: 'marks', at: 2.0, unit: 'b-marks', label: 'Marksman does?', default: 0, options: [
+      { id: 'marks', at: 2.3, unit: 'b-marks', label: 'Marksman does?', default: 0, options: [
         { label: 'Stay', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 2.0, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }] },
-        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 2.0, unit: 'b-marks', set: { target: 'role:mage' } }] }
+        { label: 'Back off', icon: 'back', orders: [{ at: 2.3, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }] },
+        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 2.3, unit: 'b-marks', set: { target: 'role:mage' } }] }
       ] },
-      { id: 'team', at: 3.0, unit: 'blue', label: 'Team does?', default: 0, options: [
+      { id: 'team', at: 3.2, unit: 'blue', label: 'Team does?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 3.0, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }] },
-        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 3.0, unit: 'blue', set: { target: 'role:mage' } }] }
+        { label: 'Back off', icon: 'back', orders: [{ at: 3.2, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }] },
+        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 3.2, unit: 'blue', set: { target: 'role:mage' } }] }
       ] }
     ]
   };

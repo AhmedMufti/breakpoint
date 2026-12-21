@@ -210,7 +210,7 @@
     });
 
     // focus line for the highlighted unit(s)
-    (v.highlight || []).forEach(function (k) {
+    (v.highlight && v.highlight.length <= 2 ? v.highlight : []).forEach(function (k) {
       var u = fr[k]; if (!u.alive || u.target < 0) return;
       var tg = fr[u.target];
       ctx.strokeStyle = C.amber; ctx.lineWidth = 5; ctx.setLineDash([16, 12]);
@@ -350,7 +350,7 @@
       ctx.beginPath(); ctx.arc(0, 0, s * 0.55, 0, Math.PI * 2); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -s * 0.38); ctx.moveTo(0, 0); ctx.lineTo(s * 0.28, s * 0.12); ctx.stroke();
     } else if (name === 'fight') {
-      glyph(ctx, 'fighter', 0, 0, s * 1.05, C.text);
+      glyph(ctx, 'fighter', 0, 0, s * 0.75, C.text);
     } else if (name === 'guard') {
       unitDisc(ctx, 'blue', 'marksman', s * 0.25, s * 0.1, s * 0.3, 1, false);
       glyph(ctx, 'tank', -s * 0.3, -s * 0.05, s * 0.9, C.shield);
