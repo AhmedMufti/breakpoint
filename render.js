@@ -662,10 +662,10 @@
       if (isDefault) ctx.setLineDash([12, 9]);
       ctx.stroke(); ctx.setLineDash([]);
       // labels shrink to fit their tile (never under the icon, never past the edge); the CURRENT chip keeps its corner
-      var room = wide ? r.w - 112 - (isDefault ? 104 : 16) : r.w - 20, ls = wide ? 36 : 32;
+      var room = wide ? r.w - 128 : r.w - 20, ls = wide ? (isDefault ? 32 : 36) : 32;   // a default label sits below its CURRENT chip
       ctx.font = '800 ' + ls + 'px ' + SANS;
       while (ls > 18 && ctx.measureText(o.label).width > room) { ls -= 2; ctx.font = '800 ' + ls + 'px ' + SANS; }
-      if (wide) { icon(ctx, o.icon, r.x + 56, r.y + r.h / 2, 64); text(ctx, o.label, r.x + 112, r.y + r.h / 2 + (isDefault ? 8 : 2), ls, C.text, 'left', SANS, '800'); }
+      if (wide) { icon(ctx, o.icon, r.x + 56, r.y + r.h / 2, 64); text(ctx, o.label, r.x + 112, r.y + r.h / 2 + (isDefault ? 14 : 2), ls, C.text, 'left', SANS, '800'); }
       else { icon(ctx, o.icon, r.x + r.w / 2, r.y + 60, 60); text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 22, ls, C.text, 'center', SANS, '800'); }
       ctx.restore();
       if (isDefault) { // the call the team made: labelled, not greyed out (top-right on wide tiles)

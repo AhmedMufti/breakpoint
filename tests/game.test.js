@@ -167,7 +167,7 @@ test('RUN flashes THE CALL, then a winning replay freezes on the moment it paid 
   tick(() => g.state === 'replay');
   tick(() => g.fc.freezeT > 0);
   const t0 = g.fc.t, fz = g.view().freeze;
-  assert.match(fz.caption, /Their Healer down at 2\.\ds/);
+  assert.match(fz.caption, /Their Healer down at 1\.\ds/);   // fight 1 plays at pace 1.5
   g.update(0.2); assert.strictEqual(g.fc.t, t0, 'time holds still during the freeze');
   tick(() => g.state === 'passed');
   const c = g.view().card;
