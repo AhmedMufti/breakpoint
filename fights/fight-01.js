@@ -21,7 +21,7 @@
       { at: 0.3, unit: 'blue', set: { mode: 'engage' } }
     ],
     decisions: [
-      { id: 'focus', at: 1.2, unit: 'b-marks', label: 'Who do we hit?', default: 0, options: [
+      { id: 'focus', at: 1.2, unit: 'b-marks', units: ['b-marks', 'b-mage'], label: 'Who do we hit?', default: 0, options: [
         { label: 'Nearest', icon: 'nearest', orders: [{ at: 1.2, unit: 'b-marks', set: { target: 'nearest' } }, { at: 1.2, unit: 'b-mage', set: { target: 'nearest' } }] },
         { label: 'Healer', icon: 'focus-support', orders: [{ at: 1.2, unit: 'b-marks', set: { target: 'role:support' } }, { at: 1.2, unit: 'b-mage', set: { target: 'role:support' } }] },
         { label: 'Tank', icon: 'focus-tank', orders: [{ at: 1.2, unit: 'b-marks', set: { target: 'role:tank' } }, { at: 1.2, unit: 'b-mage', set: { target: 'role:tank' } }] }
