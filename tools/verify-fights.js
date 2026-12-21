@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /* Authoring gate: node breakpoint/tools/verify-fights.js
- * Brute-forces every single-decision edit of every fight. Fails (exit 1) if a default timeline wins,
- * or a fight has 0 or more than 3 winning edits. Prints duration and margin so fights feel fair. */
+ * Brute-forces every single-decision edit of every fight. Fails (exit 1) if: a default timeline wins or
+ * loses narrowly; a fight has 0 or more than 3 winning edits; a win is narrow (< 3 alive and < 30% HP) or
+ * has no "why" line; a loss is narrow; two options of one decision play out identically; or the
+ * first breakpoint's first option wins in more than one fight. Prints a summary table at the end. */
 'use strict';
 const fights = require('../fights/index.js');
 const solver = require('../solver.js');
 const pct = x => (x * 100).toFixed(0).padStart(3) + '%';
-let bad = 0;
-for (const f of fights) {
-  const s = solver.solve(f);
+const g = solver.gates(fights);
+const rows = [];
+for (const [i, f] of fights.entries()) {
+  const s = g.solutions[i];
   console.log(`\n${f.id} (tier ${f.tier}) "${f.name}"  default: ${s.base.reason} at ${s.base.endT.toFixed(2)}s, red keeps ${s.base.margin.redAlive}/5 alive, ${pct(s.base.margin.redHp)} HP`);
   console.log('  edit'.padEnd(34) + 'result'.padEnd(10) + 'ends'.padEnd(8) + 'alive'.padEnd(8) + 'winner HP');
   for (const e of s.edits) {
@@ -18,7 +21,11 @@ for (const f of fights) {
       (e.endT.toFixed(2) + 's').padEnd(8) + (alive + '/5').padEnd(8) + pct(hp));
   }
   console.log(`  => ${s.wins.length} winning edit(s) of ${s.edits.length}: ${s.ok ? 'OK' : 'FAIL - ' + s.problems.join('; ')}`);
-  if (!s.ok) bad++;
+  for (const w of s.wins) rows.push([f.id, s.edits.length, s.wins.length, `bp ${w.decisionIndex + 1}, option ${w.option + 1} (${w.label})`,
+    `${w.margin.blueAlive}/5 alive, ${pct(w.margin.blueHp).trim()} HP`]);
 }
-console.log(bad ? `\n${bad} fight(s) failed verification.` : `\nAll ${fights.length} fights verified.`);
-process.exit(bad ? 1 : 0);
+console.log('\nfight     edits  wins  winning edit position          margin');
+for (const r of rows) console.log(r[0].padEnd(10) + String(r[1]).padEnd(7) + String(r[2]).padEnd(6) + r[3].padEnd(31) + r[4]);
+if (g.ok) console.log(`\nAll ${fights.length} fights verified; cross-fight gates pass.`);
+else { console.log('\nFAILED:'); g.problems.forEach(p => console.log('  - ' + p)); }
+process.exit(g.ok ? 0 : 1);

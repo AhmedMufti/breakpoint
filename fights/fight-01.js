@@ -1,6 +1,10 @@
-/* Fight 1 (tier 1): their healer keeps the front line alive. Fix: focus the healer. */
+/* Fight 1 (tier 1, intro): their healer keeps the front line alive (watch the big +heal numbers).
+ * Fix: focus the healer (breakpoint 1, third option). */
 (function (root) {
   'use strict';
+  var aim = function (target) {
+    return [{ at: 1.2, unit: 'b-marks', set: { target: target } }, { at: 1.2, unit: 'b-mage', set: { target: target } }];
+  };
   var fight = {
     id: 'fight-01', tier: 1, name: 'The Healer', seed: 'bp-fight-01',
     units: [
@@ -8,12 +12,12 @@
       { id: 'b-fighter', team: 'blue', role: 'fighter', x: 300, y: 190 },
       { id: 'b-marks', team: 'blue', role: 'marksman', x: 190, y: 430 },
       { id: 'b-mage', team: 'blue', role: 'mage', x: 200, y: 230 },
-      { id: 'b-support', team: 'blue', role: 'support', x: 120, y: 320, healAmt: 50 },
-      { id: 'r-tank', team: 'red', role: 'tank', x: 870, y: 310 },
-      { id: 'r-fighter', team: 'red', role: 'fighter', x: 900, y: 190 },
-      { id: 'r-marks', team: 'red', role: 'marksman', x: 1010, y: 430 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 120, y: 320, healAmt: 70 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 870, y: 310, hp: 700 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 900, y: 190, hp: 400, dmg: 115 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 1010, y: 430, dmg: 125 },
       { id: 'r-mage', team: 'red', role: 'mage', x: 1000, y: 230 },
-      { id: 'r-support', team: 'red', role: 'support', x: 700, y: 90, healAmt: 200, healRange: 650, hp: 200 }
+      { id: 'r-support', team: 'red', role: 'support', x: 650, y: 90, healAmt: 300, healCd: 0.8, healRange: 650, hp: 140 }
     ],
     script: [
       { at: 0.3, unit: 'red', set: { mode: 'engage' } },
@@ -22,9 +26,10 @@
     ],
     decisions: [
       { id: 'focus', at: 1.2, unit: 'b-marks', units: ['b-marks', 'b-mage'], label: 'Who do we hit?', default: 0, options: [
-        { label: 'Nearest', icon: 'nearest', orders: [{ at: 1.2, unit: 'b-marks', set: { target: 'nearest' } }, { at: 1.2, unit: 'b-mage', set: { target: 'nearest' } }] },
-        { label: 'Healer', icon: 'focus-support', orders: [{ at: 1.2, unit: 'b-marks', set: { target: 'role:support' } }, { at: 1.2, unit: 'b-mage', set: { target: 'role:support' } }] },
-        { label: 'Tank', icon: 'focus-tank', orders: [{ at: 1.2, unit: 'b-marks', set: { target: 'role:tank' } }, { at: 1.2, unit: 'b-mage', set: { target: 'role:tank' } }] }
+        { label: 'Nearest', icon: 'nearest', orders: aim('nearest') },
+        { label: 'Tank', icon: 'focus-tank', orders: aim('role:tank') },
+        { label: 'Healer', icon: 'focus-support', orders: aim('role:support'),
+          why: 'Their healer went down first, so nobody kept their front line alive.' }
       ] },
       { id: 'hold', at: 3.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },

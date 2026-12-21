@@ -1,40 +1,44 @@
-/* Fight 3 (tier 3): their fighter dives our marksman and the fight falls apart. Several plausible fixes, few real ones. */
+/* Fight 3 (tier 3, peel): their fighter flanks over the top and dives our marksman (watch its red aim line).
+ * Fix: the tank guards the marksman (breakpoint 2, third option). */
 (function (root) {
   'use strict';
   var fight = {
     id: 'fight-03', tier: 3, name: 'The Dive', seed: 'bp-fight-03',
+    tells: [{ type: 'aim', unit: 'r-fighter' }],
     units: [
-      { id: 'b-tank', team: 'blue', role: 'tank', x: 380, y: 300, hp: 985 },
-      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 370, y: 410 },
-      { id: 'b-marks', team: 'blue', role: 'marksman', x: 250, y: 200, hp: 345 },
-      { id: 'b-mage', team: 'blue', role: 'mage', x: 260, y: 390 },
-      { id: 'b-support', team: 'blue', role: 'support', x: 190, y: 300, healAmt: 35 },
-      { id: 'r-tank', team: 'red', role: 'tank', x: 820, y: 300, hp: 975 },
-      { id: 'r-fighter', team: 'red', role: 'fighter', x: 830, y: 190, hp: 705, dmg: 165, speed: 175 },
-      { id: 'r-marks', team: 'red', role: 'marksman', x: 950, y: 410 },
-      { id: 'r-mage', team: 'red', role: 'mage', x: 940, y: 220 },
-      { id: 'r-support', team: 'red', role: 'support', x: 1010, y: 300, healAmt: 55 }
+      { id: 'b-tank', team: 'blue', role: 'tank', x: 380, y: 320, hp: 950, shieldAmt: 210 },
+      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 370, y: 480, dmg: 140 },
+      { id: 'b-marks', team: 'blue', role: 'marksman', x: 230, y: 180, hp: 350, dmg: 240 },
+      { id: 'b-mage', team: 'blue', role: 'mage', x: 260, y: 440 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 190, y: 360, healAmt: 60 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 820, y: 400, hp: 850 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 780, y: 50, hp: 875, dmg: 220, speed: 205 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 950, y: 480 },
+      { id: 'r-mage', team: 'red', role: 'mage', x: 940, y: 340 },
+      { id: 'r-support', team: 'red', role: 'support', x: 1010, y: 400, healAmt: 60 }
     ],
     script: [
       { at: 0.4, unit: 'red', set: { mode: 'engage' } },
       { at: 0.4, unit: 'r-fighter', set: { target: 'role:marksman' } },
-      { at: 0.6, unit: 'blue', set: { mode: 'engage' } }
+      { at: 0.6, unit: 'blue', set: { mode: 'engage' } },
+      { at: 0.6, unit: 'b-fighter', set: { target: 'role:tank' } }
     ],
     decisions: [
-      { id: 'tank', at: 1.4, unit: 'b-tank', label: 'Tank does?', default: 0, options: [
-        { label: 'Push in', icon: 'fight', orders: [] },
-        { label: 'Guard', icon: 'guard', orders: [{ at: 1.4, unit: 'b-tank', set: { target: 'guard:b-marks' } }] },
-        { label: 'Healer', icon: 'focus-support', orders: [{ at: 1.4, unit: 'b-tank', set: { target: 'role:support' } }] }
-      ] },
-      { id: 'marks', at: 2.3, unit: 'b-marks', label: 'Marksman does?', default: 0, options: [
+      { id: 'marks', at: 0.8, unit: 'b-marks', label: 'What does our marksman do?', default: 0, options: [
         { label: 'Stay', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 2.3, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }] },
-        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 2.3, unit: 'b-marks', set: { target: 'role:mage' } }] }
+        { label: 'Back off', icon: 'back', orders: [{ at: 0.8, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }] },
+        { label: 'Hit mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }] }
       ] },
-      { id: 'team', at: 3.2, unit: 'blue', label: 'Team does?', default: 0, options: [
+      { id: 'tank', at: 1.5, unit: 'b-tank', label: 'What does our tank do?', default: 0, options: [
+        { label: 'Push in', icon: 'fight', orders: [] },
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'role:support' } }] },
+        { label: 'Guard', icon: 'guard', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'guard:b-marks' } }],
+          why: 'The tank peeled the diver off our marksman, and the marksman won the fight.' }
+      ] },
+      { id: 'team', at: 2.5, unit: 'blue', label: 'What does the team do?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 3.2, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }] },
-        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 3.2, unit: 'blue', set: { target: 'role:mage' } }] }
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 2.5, unit: 'blue', set: { target: 'role:support' } }] },
+        { label: 'Back off', icon: 'back', orders: [{ at: 2.5, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }] }
       ] }
     ]
   };
