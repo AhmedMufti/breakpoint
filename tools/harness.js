@@ -9,7 +9,7 @@ function load(opts) {
   opts = opts || {};
   const root = path.join(__dirname, '..');
   const W = opts.w || 1920, H = opts.h || 1080;
-  let html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  let html = fs.readFileSync(opts.file || path.join(root, 'index.html'), 'utf8');   // opts.file: e.g. the single-file build
   html = html.replace(/<script src="([^"]+)"><\/script>/g, (_, src) => '<script>' + fs.readFileSync(path.join(root, src), 'utf8') + '</script>');
   let raf = [], now = 1000; const errors = [];
   const backing = new WeakMap();

@@ -1,0 +1,2164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#17181b">
+<title>BREAKPOINT: Debug the Throw</title>
+<style>
+html, body { margin: 0; height: 100%; background: #0e0f11; overflow: hidden; }
+body { display: flex; align-items: center; justify-content: center; }
+canvas { display: block; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+
+</style>
+</head>
+<body>
+<canvas id="game" width="1920" height="1080" aria-label="BREAKPOINT: a team fight is lost; tap a breakpoint, change one decision, press Run."></canvas>
+<script>
+/* BREAKPOINT - deterministic random numbers (copied from Final Blow src/rng.js so the two games never drift).
+ * Same seed, same numbers: a fight replays identically on every booth screen. */
+(function (root) {
+  'use strict';
+
+  function hashString(str) {
+    // FNV-1a 32-bit
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    function next() {
+      a = (a + 0x6d2b79f5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    }
+    return {
+      next: next,
+      range: function (min, max) { return min + (max - min) * next(); },
+      int: function (min, maxInclusive) { return Math.floor(min + (maxInclusive - min + 1) * next()); },
+      chance: function (p) { return next() < p; },
+      gauss: function () {
+        // Box-Muller, mean 0, sd 1
+        var u = 1 - next();
+        var v = next();
+        return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+      }
+    };
+  }
+
+  function createRng(seed) {
+    return mulberry32(typeof seed === 'string' ? hashString(seed) : seed);
+  }
+
+  var api = { hashString: hashString, createRng: createRng };
+  root.BP = root.BP || {};
+  root.BP.rng = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - deterministic 5v5 team-fight simulation.
+ * Pure: no clock, no Math.random. A fight is data (see fights/*.js); a run is
+ * run(fight, edits) where edits maps a decision id to the chosen option index.
+ * Fixed timestep, so the same fight + seed + edits always gives the same timeline. */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+  var rngApi = BP.rng || (typeof require === 'function' ? require('./rng.js') : null);
+
+  var DT = 1 / 30;
+  var MAX_T = 12;
+  var WORLD = { w: 1200, h: 620 };
+
+  // Abstract roles: plain shapes with a glyph. Numbers are per role; fights may override any of them.
+  var ROLES = {
+    tank:     { hp: 800, dmg: 75, range: 55,  atkCd: 1.0, speed: 120,  radius: 32, shieldAmt: 170, shieldCd: 5, shieldRange: 260 },
+    fighter:  { hp: 520, dmg: 135, range: 55,  atkCd: 0.8, speed: 160, radius: 27 },
+    marksman: { hp: 340,  dmg: 160, range: 330, atkCd: 0.8, speed: 125, radius: 24 },
+    mage:     { hp: 320,  dmg: 90, range: 280, atkCd: 1.2, speed: 120,  radius: 24, blastDmg: 170, blastR: 95, blastCd: 4.5, blastDelay: 0.6 },
+    support:  { hp: 360,  dmg: 45, range: 260, atkCd: 1.2, speed: 125, radius: 24, healAmt: 60, healCd: 1.0, healRange: 320 }
+  };
+  var STAT_KEYS = ['hp', 'dmg', 'range', 'atkCd', 'speed', 'radius', 'shieldAmt', 'shieldCd', 'shieldRange',
+    'blastDmg', 'blastR', 'blastCd', 'blastDelay', 'healAmt', 'healCd', 'healRange'];
+
+  function tickOf(t) { return Math.round(t / DT); }
+
+  // Collect every order that applies for this set of edits, sorted by tick (stable on author order).
+  function collectOrders(fight, edits) {
+    var list = [];
+    (fight.script || []).forEach(function (o) { list.push(o); });
+    (fight.decisions || []).forEach(function (d) {
+      var pick = edits && edits[d.id] != null ? edits[d.id] : (d.default || 0);
+      var opt = d.options[pick];
+      if (!opt) throw new Error('fight ' + fight.id + ': decision ' + d.id + ' has no option ' + pick);
+      (opt.orders || []).forEach(function (o) { list.push(o); });
+    });
+    return list.map(function (o, i) { return { tick: tickOf(o.at), seq: i, o: o }; })
+      .sort(function (a, b) { return a.tick - b.tick || a.seq - b.seq; });
+  }
+
+  function makeUnits(fight, rng) {
+    return fight.units.map(function (def, i) {
+      var base = ROLES[def.role];
+      if (!base) throw new Error('unknown role ' + def.role);
+      var u = { i: i, id: def.id, team: def.team, role: def.role, x: def.x, y: def.y, homeX: def.x, homeY: def.y,
+        alive: true, mode: 'hold', target: 'nearest', targetIdx: -1, shield: 0, shieldT: 0, deathT: -1,
+        retreatUntil: -1, atkT: 0, healT: 0, shieldReady: 0, blastReady: 0, act: '' };
+      STAT_KEYS.forEach(function (k) { u[k] = def[k] != null ? def[k] : base[k]; });
+      u.maxHp = u.hp;
+      // small seeded offsets so the two sides never trade blows in perfect lockstep
+      u.atkT = rng.range(0, u.atkCd * 0.5);
+      u.healT = u.healCd ? rng.range(0, u.healCd * 0.3) : 0;
+      u.blastReady = u.blastCd ? 1.2 + rng.range(0, 0.4) : 0;
+      return u;
+    });
+  }
+
+  function dist(a, b) { var dx = a.x - b.x, dy = a.y - b.y; return Math.sqrt(dx * dx + dy * dy); }
+
+  function enemiesOf(units, u) { return units.filter(function (v) { return v.alive && v.team !== u.team; }); }
+  function alliesOf(units, u) { return units.filter(function (v) { return v.alive && v.team === u.team; }); }
+
+  function nearest(list, p) {
+    var best = null, bd = Infinity;
+    for (var k = 0; k < list.length; k++) { var d = dist(list[k], p); if (d < bd - 1e-9) { bd = d; best = list[k]; } }
+    return best;
+  }
+
+  function byId(units, id) { for (var k = 0; k < units.length; k++) if (units[k].id === id) return units[k]; return null; }
+
+  // Targeting rules: nearest | lowest | role:<role> | unit:<id> | guard:<allyId>
+  function pickTarget(units, u) {
+    var foes = enemiesOf(units, u);
+    if (!foes.length) return null;
+    var rule = u.target || 'nearest';
+    if (rule === 'lowest') {
+      var best = null;
+      foes.forEach(function (f) { if (!best || f.hp + f.shield < best.hp + best.shield - 1e-9) best = f; });
+      return best;
+    }
+    if (rule.indexOf('role:') === 0) {
+      var role = rule.slice(5);
+      var ofRole = foes.filter(function (f) { return f.role === role; });
+      if (ofRole.length) return nearest(ofRole, u);
+    }
+    if (rule.indexOf('unit:') === 0) {
+      var t = byId(units, rule.slice(5));
+      if (t && t.alive && t.team !== u.team) return t;
+    }
+    if (rule.indexOf('guard:') === 0) {
+      var ally = byId(units, rule.slice(6));
+      if (ally && ally.alive) {
+        var near = nearest(foes, ally);
+        if (near && dist(near, ally) < 300) return near;
+        return null; // nobody threatening: stay with the ally
+      }
+    }
+    return nearest(foes, u);
+  }
+
+  function damage(target, amt, t, events, from, kind) {
+    if (!target.alive) return;
+    var absorbed = Math.min(target.shield, amt);
+    target.shield -= absorbed;
+    target.hp -= (amt - absorbed);
+    events.push({ t: t, type: kind || 'hit', from: from, to: target.i, amt: amt });
+    if (target.hp <= 0) {
+      target.hp = 0; target.alive = false; target.deathT = t; target.shield = 0;
+      events.push({ t: t, type: 'death', to: target.i, from: from });
+    }
+  }
+
+  function moveToward(u, x, y, step) {
+    var dx = x - u.x, dy = y - u.y, d = Math.sqrt(dx * dx + dy * dy);
+    if (d < 1e-6) return;
+    var s = Math.min(step, d);
+    u.x += dx / d * s; u.y += dy / d * s;
+  }
+
+  function applyOrder(units, o, t, blasts, events) {
+    var targets = o.unit === 'blue' || o.unit === 'red'
+      ? units.filter(function (v) { return v.team === o.unit; })
+      : [byId(units, o.unit)];
+    targets.forEach(function (u) {
+      if (!u || !u.alive) return;
+      var s = o.set || {};
+      if (s.mode) u.mode = s.mode;
+      if (s.mode === 'retreat') u.retreatUntil = t + (s.for || 1.5);
+      if (s.target) u.target = s.target;
+      if (s.cast && u.blastR) {
+        blasts.push({ x: s.cast.x, y: s.cast.y, r: u.blastR, dmg: u.blastDmg, team: u.team, from: u.i, landT: t + u.blastDelay });
+        events.push({ t: t, type: 'blast-warn', from: u.i, x: s.cast.x, y: s.cast.y, r: u.blastR, landT: t + u.blastDelay });
+        u.blastReady = t + u.blastCd;
+      }
+    });
+  }
+
+  function snapshot(units) {
+    var f = new Array(units.length);
+    for (var k = 0; k < units.length; k++) {
+      var u = units[k];
+      f[k] = [Math.round(u.x * 10) / 10, Math.round(u.y * 10) / 10, Math.round(u.hp), Math.round(u.shield), u.alive ? 1 : 0, u.targetIdx, u.act];
+    }
+    return f;
+  }
+
+  function run(fight, edits, opts) {
+    opts = opts || {};
+    var rng = rngApi.createRng(fight.seed || fight.id);
+    var units = makeUnits(fight, rng);
+    var orders = collectOrders(fight, edits);
+    var oi = 0, events = [], frames = [], blasts = [];
+    var maxTicks = tickOf(fight.maxT || MAX_T);
+    var winner = null, reason = 'TimeoutError', endTick = maxTicks;
+    frames.push(snapshot(units));
+    for (var tick = 0; tick < maxTicks; tick++) {
+      var t = tick * DT;
+      while (oi < orders.length && orders[oi].tick <= tick) { applyOrder(units, orders[oi].o, t, blasts, events); oi++; }
+      units.forEach(function (u) { u.act = ''; });
+
+      // delayed blasts land
+      for (var b = blasts.length - 1; b >= 0; b--) {
+        var bl = blasts[b];
+        if (t + 1e-9 >= bl.landT) {
+          events.push({ t: t, type: 'blast', from: bl.from, x: bl.x, y: bl.y, r: bl.r });
+          units.forEach(function (v) {
+            if (v.alive && v.team !== bl.team && dist(v, bl) <= bl.r + v.radius * 0.5) damage(v, bl.dmg, t, events, bl.from, 'blast-hit');
+          });
+          blasts.splice(b, 1);
+        }
+      }
+
+      for (var k = 0; k < units.length; k++) {
+        var u = units[k];
+        if (!u.alive) continue;
+        if (u.mode === 'retreat' && t >= u.retreatUntil) u.mode = 'engage';
+
+        // role actions first (they do not depend on movement)
+        if (u.healAmt && t >= u.healT) {
+          var hurt = alliesOf(units, u).filter(function (a) { return a !== u && a.hp < a.maxHp - 1 && dist(a, u) <= u.healRange; });
+          if (hurt.length) {
+            hurt.sort(function (a, c) { return a.hp / a.maxHp - c.hp / c.maxHp || a.i - c.i; });
+            var h = hurt[0];
+            h.hp = Math.min(h.maxHp, h.hp + u.healAmt);
+            events.push({ t: t, type: 'heal', from: u.i, to: h.i, amt: u.healAmt });
+            u.healT = t + u.healCd; u.act = 'heal';
+          }
+        }
+        if (u.shieldAmt && t >= u.shieldReady && u.mode !== 'hold') {
+          var low = alliesOf(units, u).filter(function (a) { return a.hp / a.maxHp < 0.6 && dist(a, u) <= u.shieldRange; });
+          if (low.length) {
+            low.sort(function (a, c) { return a.hp / a.maxHp - c.hp / c.maxHp || a.i - c.i; });
+            low[0].shield += u.shieldAmt; low[0].shieldT = t;
+            events.push({ t: t, type: 'shield', from: u.i, to: low[0].i, amt: u.shieldAmt });
+            u.shieldReady = t + u.shieldCd; u.act = 'shield';
+          }
+        }
+
+        var tgt = pickTarget(units, u);
+        u.targetIdx = tgt ? tgt.i : -1;
+        var step = u.speed * DT;
+
+        if (u.mode === 'retreat') {
+          var backX = u.team === 'blue' ? Math.max(40, u.homeX - 120) : Math.min(WORLD.w - 40, u.homeX + 120);
+          moveToward(u, backX, u.homeY, step);
+          u.targetIdx = -1;
+          continue;
+        }
+
+        if (u.blastR && tgt && t >= u.blastReady && u.mode !== 'hold' && dist(u, tgt) <= u.range + 40) {
+          blasts.push({ x: tgt.x, y: tgt.y, r: u.blastR, dmg: u.blastDmg, team: u.team, from: u.i, landT: t + u.blastDelay });
+          events.push({ t: t, type: 'blast-warn', from: u.i, x: tgt.x, y: tgt.y, r: u.blastR, landT: t + u.blastDelay });
+          u.blastReady = t + u.blastCd; u.act = 'cast';
+        }
+
+        if (!tgt) {
+          if (u.target.indexOf('guard:') === 0) {
+            var ally = byId(units, u.target.slice(6));
+            if (ally && dist(u, ally) > 70) moveToward(u, ally.x, ally.y, step);
+          }
+          continue;
+        }
+        var gap = dist(u, tgt) - tgt.radius;
+        if (gap > u.range) {
+          if (u.mode === 'engage') moveToward(u, tgt.x, tgt.y, step);
+        } else if (t >= u.atkT) {
+          damage(tgt, u.dmg, t, events, u.i, 'hit');
+          u.atkT = t + u.atkCd;
+          if (!u.act) u.act = 'attack';
+        }
+      }
+
+      // keep bodies apart (deterministic pair order) and inside the arena
+      for (var a = 0; a < units.length; a++) {
+        if (!units[a].alive) continue;
+        for (var c = a + 1; c < units.length; c++) {
+          var p = units[a], q = units[c];
+          if (!q.alive) continue;
+          var dx = q.x - p.x, dy = q.y - p.y, d = Math.sqrt(dx * dx + dy * dy), min = p.radius + q.radius;
+          if (d < min) {
+            if (d < 1e-6) { dx = 1; dy = 0; d = 1; }
+            var push = (min - d) / 2;
+            p.x -= dx / d * push; p.y -= dy / d * push;
+            q.x += dx / d * push; q.y += dy / d * push;
+          }
+        }
+      }
+      units.forEach(function (u) {
+        u.x = Math.max(u.radius, Math.min(WORLD.w - u.radius, u.x));
+        u.y = Math.max(u.radius, Math.min(WORLD.h - u.radius, u.y));
+      });
+      frames.push(snapshot(units));
+
+      var blueUp = units.some(function (u) { return u.alive && u.team === 'blue'; });
+      var redUp = units.some(function (u) { return u.alive && u.team === 'red'; });
+      if (!blueUp || !redUp) {
+        winner = blueUp ? 'blue' : 'red';
+        reason = blueUp ? 'BuildPassed' : 'TeamwipeError';
+        endTick = tick + 1;
+        break;
+      }
+    }
+    if (!winner) winner = 'red'; // a stall is still a failed build
+    var sum = function (team, key) { return units.filter(function (u) { return u.team === team; }).reduce(function (s, u) { return s + u[key]; }, 0); };
+    var alive = function (team) { return units.filter(function (u) { return u.alive && u.team === team; }).length; };
+    var margin = {
+      blueAlive: alive('blue'), redAlive: alive('red'),
+      blueHp: sum('blue', 'hp') / sum('blue', 'maxHp'), redHp: sum('red', 'hp') / sum('red', 'maxHp')
+    };
+    return {
+      fightId: fight.id, winner: winner, reason: reason, endT: endTick * DT, dt: DT, frames: frames, events: events,
+      units: units.map(function (u) { return { i: u.i, id: u.id, team: u.team, role: u.role, maxHp: u.maxHp, radius: u.radius, deathT: u.deathT }; }),
+      margin: margin
+    };
+  }
+
+  // A short fingerprint of a run, used by the determinism tests.
+  function fingerprint(res) {
+    var s = res.winner + '|' + res.endT.toFixed(4) + '|' + res.events.length + '|' + JSON.stringify(res.frames[res.frames.length - 1]);
+    return rngApi.hashString(s).toString(16);
+  }
+
+  var api = { DT: DT, MAX_T: MAX_T, WORLD: WORLD, ROLES: ROLES, run: run, fingerprint: fingerprint, tickOf: tickOf };
+  BP.sim = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - brute-force solver. Tries every single-decision edit of a fight and reports which win.
+ * The game uses it at load time (hints) and verify-fights.js uses it as the authoring gate. */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+  var sim = BP.sim || (typeof require === 'function' ? require('./sim.js') : null);
+
+  // minWinAlive / minWinHp: a winning edit must keep 3+ of 5 alive OR 30%+ of team HP (wins must feel earned, not lucky).
+  // A losing edit (and the default) must lose clearly: red keeps 2+ alive AND 15%+ HP.
+  var LIMITS = { minWins: 1, maxWins: 3, minWinAlive: 3, minWinHp: 0.30, minLossRedAlive: 2, minLossRedHp: 0.15 };
+
+  // Positions and HP only: target ids and action tags do not count as a different fight.
+  function timelineKey(r) {
+    return r.frames.map(function (f) { return f.map(function (u) { return u[0] + ',' + u[1] + ',' + u[2] + ',' + u[3] + ',' + u[4]; }).join(';'); }).join('|');
+  }
+  function convincing(m) { return m.blueAlive >= LIMITS.minWinAlive || m.blueHp >= LIMITS.minWinHp; }
+  function clearLoss(m) { return m.redAlive >= LIMITS.minLossRedAlive && m.redHp >= LIMITS.minLossRedHp; }
+
+  function solve(fight) {
+    var base = sim.run(fight, {});
+    var baseKey = timelineKey(base);
+    var edits = [], problems = [];
+    (fight.decisions || []).forEach(function (d, di) {
+      if (di > 0 && d.at <= fight.decisions[di - 1].at) problems.push('decision ' + d.id + ' is out of time order');
+      var seen = {}; seen[baseKey] = d.options[d.default || 0].label;
+      d.options.forEach(function (opt, oi) {
+        if (oi === (d.default || 0)) return;
+        var e = {}; e[d.id] = oi;
+        var r = sim.run(fight, e), key = timelineKey(r), win = r.winner === 'blue';
+        if (seen[key]) problems.push(d.id + ': "' + opt.label + '" plays out exactly like "' + seen[key] + '"');
+        seen[key] = opt.label;
+        var ok = win ? convincing(r.margin) : clearLoss(r.margin);
+        if (!ok) problems.push(d.id + ' -> ' + opt.label + (win ? ' wins too narrowly' : ' loses too narrowly'));
+        if (win && !opt.why) problems.push(d.id + ' -> ' + opt.label + ' wins but has no "why" line');
+        if (!win && !opt.failWhy) problems.push(d.id + ' -> ' + opt.label + ' loses but has no "failWhy" line');
+        edits.push({ decision: d.id, decisionIndex: di, option: oi, label: opt.label, at: d.at, why: opt.why || null, failWhy: opt.failWhy || null,
+          win: win, reason: r.reason, endT: r.endT, margin: r.margin, marginOk: ok });
+      });
+    });
+    var wins = edits.filter(function (e) { return e.win; });
+    if (base.winner === 'blue') problems.push('default timeline wins (it must lose)');
+    else if (!clearLoss(base.margin)) problems.push('default timeline loses too narrowly');
+    if (wins.length < LIMITS.minWins) problems.push('no single edit wins');
+    if (wins.length > LIMITS.maxWins) problems.push(wins.length + ' winning edits (max ' + LIMITS.maxWins + ')');
+    return { fight: fight.id, tier: fight.tier, base: { winner: base.winner, reason: base.reason, endT: base.endT, margin: base.margin },
+      edits: edits, wins: wins, ok: problems.length === 0, problems: problems };
+  }
+
+  // How close a result is: winners keep this share of team HP (0..1). Small = nail-biter.
+  function closeness(margin, winner) {
+    return winner === 'blue' ? margin.blueHp : margin.redHp;
+  }
+
+  // Gates across the whole fight set, so the answer is never "always the same spot".
+  function gates(fights) {
+    var sols = fights.map(solve), problems = [];
+    sols.forEach(function (s) { s.problems.forEach(function (p) { problems.push(s.fight + ': ' + p); }); });
+    var firstSpot = sols.filter(function (s) { return s.wins.some(function (w) { return w.decisionIndex === 0 && w.option === 1; }); });
+    if (firstSpot.length > 1) problems.push('first breakpoint, first option wins in ' + firstSpot.length + ' fights (' +
+      firstSpot.map(function (s) { return s.fight; }).join(', ') + '); max 1');
+    var spots = {};
+    sols.forEach(function (s) { s.wins.forEach(function (w) { spots[w.decisionIndex + ':' + w.option] = true; }); });
+    if (fights.length > 1 && Object.keys(spots).length < 2) problems.push('every fight is fixed at the same breakpoint and option');
+    return { solutions: sols, problems: problems, ok: problems.length === 0 };
+  }
+
+  var api = { solve: solve, gates: gates, closeness: closeness, LIMITS: LIMITS, timelineKey: timelineKey };
+  BP.solver = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Fight 1 (tier 1, intro): their healer keeps the front line alive (watch the big +heal numbers).
+ * Fix: focus the healer (breakpoint 1, third option). */
+(function (root) {
+  'use strict';
+  var aim = function (target) {
+    return [{ at: 1.2, unit: 'b-marks', set: { target: target } }, { at: 1.2, unit: 'b-mage', set: { target: target } }];
+  };
+  var fight = {
+    id: 'fight-01', tier: 1, name: 'The Healer', seed: 'bp-fight-01',
+    units: [
+      { id: 'b-tank', team: 'blue', role: 'tank', x: 330, y: 310 },
+      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 300, y: 190 },
+      { id: 'b-marks', team: 'blue', role: 'marksman', x: 190, y: 430 },
+      { id: 'b-mage', team: 'blue', role: 'mage', x: 200, y: 230 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 120, y: 320, healAmt: 70 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 870, y: 310, hp: 700 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 900, y: 190, hp: 400, dmg: 115 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 1010, y: 430, dmg: 125 },
+      { id: 'r-mage', team: 'red', role: 'mage', x: 1000, y: 230 },
+      { id: 'r-support', team: 'red', role: 'support', x: 650, y: 90, healAmt: 300, healCd: 0.8, healRange: 650, hp: 140 }
+    ],
+    script: [
+      { at: 0.3, unit: 'red', set: { mode: 'engage' } },
+      { at: 0.3, unit: 'r-support', set: { mode: 'hold' } },
+      { at: 0.3, unit: 'blue', set: { mode: 'engage' } }
+    ],
+    decisions: [
+      { id: 'focus', at: 1.2, unit: 'b-marks', units: ['b-marks', 'b-mage'], label: 'Who do we hit?', default: 0, options: [
+        { label: 'Nearest', icon: 'nearest', orders: aim('nearest') },
+        { label: 'Tank', icon: 'focus-tank', orders: aim('role:tank'), call: 'HIT THEIR TANK',
+          failWhy: 'Their healer kept healing while we lost our tank.' },
+        { label: 'Healer', icon: 'focus-support', orders: aim('role:support'), call: 'HIT THEIR HEALER',
+          why: 'Their healer went down first, so nobody kept their front line alive.' }
+      ] },
+      { id: 'hold', at: 3.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
+        { label: 'Fight on', icon: 'fight', orders: [] },
+        { label: 'Back off', icon: 'back', orders: [{ at: 3.0, unit: 'blue', set: { mode: 'retreat', for: 1.5 } }], call: 'BACK OFF',
+          failWhy: 'Backing off gave their healer time to top them up.' }
+      ] }
+    ]
+  };
+  root.BP = root.BP || {};
+  (root.BP.fights = root.BP.fights || []).push(fight);
+  if (typeof module !== 'undefined' && module.exports) module.exports = fight;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Fight 2 (tier 2, timing): their mage marks a big blast circle where we walk in.
+ * Fix: wait 1 s so the blast lands on empty ground (breakpoint 2, second option). */
+(function (root) {
+  'use strict';
+  var go = function (at) { return [{ at: at, unit: 'blue', set: { mode: 'engage' } }]; };
+  var fight = {
+    id: 'fight-02', tier: 2, name: 'The Trap', seed: 'bp-fight-02',
+    units: [
+      { id: 'b-tank', team: 'blue', role: 'tank', x: 388, y: 311 },
+      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 366, y: 223, dmg: 140 },
+      { id: 'b-marks', team: 'blue', role: 'marksman', x: 267, y: 388, dmg: 200 },
+      { id: 'b-mage', team: 'blue', role: 'mage', x: 267, y: 245 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 201, y: 317, healAmt: 65 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 812, y: 311, hp: 725 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 834, y: 223, hp: 600 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 933, y: 388, dmg: 150 },
+      { id: 'r-mage', team: 'red', role: 'mage', x: 933, y: 245, blastDmg: 340, blastR: 155, blastDelay: 0.9 },
+      { id: 'r-support', team: 'red', role: 'support', x: 999, y: 317, healAmt: 55 }
+    ],
+    script: [
+      { at: 2.2, unit: 'r-mage', set: { cast: { x: 540, y: 300 } } },
+      { at: 3.0, unit: 'red', set: { mode: 'engage' } }
+    ],
+    decisions: [
+      { id: 'focus', at: 0.8, unit: 'b-marks', label: 'Marksman aims at?', default: 0, options: [
+        { label: 'Nearest', icon: 'nearest', orders: [] },
+        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }], call: 'MARKSMAN: HIT THEIR MAGE',
+          failWhy: 'Their mage had already cast. We walked into the blast.' },
+        { label: 'Healer', icon: 'focus-support', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:support' } }], call: 'MARKSMAN: HIT THEIR HEALER',
+          failWhy: 'Aiming elsewhere cannot dodge a blast. It hit four of us.' }
+      ] },
+      { id: 'go', at: 2.0, unit: 'blue', label: 'When do we go in?', default: 0, options: [
+        { label: 'Go now', icon: 'go', orders: go(2.0) },
+        { label: 'Wait 1s', icon: 'wait', orders: go(3.0), call: 'WAIT 1 SECOND, THEN GO',
+          why: 'Their blast hit empty ground, then we fought them while it recharged.' },
+        { label: 'Wait 3s', icon: 'wait', orders: go(5.0), call: 'WAIT 3 SECONDS',
+          failWhy: 'We waited too long: their blast was ready again and hit us all.' }
+      ] },
+      { id: 'hold', at: 4.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
+        { label: 'Fight on', icon: 'fight', orders: [] },
+        { label: 'Back off', icon: 'back', orders: [{ at: 4.0, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }], call: 'BACK OFF',
+          failWhy: 'Too late: the blast had already hit four of us.' }
+      ] }
+    ]
+  };
+  root.BP = root.BP || {};
+  (root.BP.fights = root.BP.fights || []).push(fight);
+  if (typeof module !== 'undefined' && module.exports) module.exports = fight;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Fight 3 (tier 3, peel): their fighter flanks over the top and dives our marksman (watch its red aim line).
+ * Fix: the tank guards the marksman (breakpoint 2, third option). */
+(function (root) {
+  'use strict';
+  var fight = {
+    id: 'fight-03', tier: 3, name: 'The Dive', seed: 'bp-fight-03',
+    tells: [{ type: 'aim', unit: 'r-fighter' }],
+    units: [
+      { id: 'b-tank', team: 'blue', role: 'tank', x: 389, y: 316, hp: 950, shieldAmt: 210 },
+      { id: 'b-fighter', team: 'blue', role: 'fighter', x: 378, y: 492, dmg: 140 },
+      { id: 'b-marks', team: 'blue', role: 'marksman', x: 224, y: 162, hp: 350, dmg: 240 },
+      { id: 'b-mage', team: 'blue', role: 'mage', x: 257, y: 448 },
+      { id: 'b-support', team: 'blue', role: 'support', x: 180, y: 360, healAmt: 60 },
+      { id: 'r-tank', team: 'red', role: 'tank', x: 812, y: 407, hp: 850 },
+      { id: 'r-fighter', team: 'red', role: 'fighter', x: 768, y: 40, hp: 875, dmg: 220, speed: 205 },
+      { id: 'r-marks', team: 'red', role: 'marksman', x: 955, y: 495 },
+      { id: 'r-mage', team: 'red', role: 'mage', x: 944, y: 341 },
+      { id: 'r-support', team: 'red', role: 'support', x: 1021, y: 407, healAmt: 60 }
+    ],
+    script: [
+      { at: 0.4, unit: 'red', set: { mode: 'engage' } },
+      { at: 0.4, unit: 'r-fighter', set: { target: 'role:marksman' } },
+      { at: 0.6, unit: 'blue', set: { mode: 'engage' } },
+      { at: 0.6, unit: 'b-fighter', set: { target: 'role:tank' } }
+    ],
+    decisions: [
+      { id: 'marks', at: 0.8, unit: 'b-marks', label: 'What does our marksman do?', default: 0, options: [
+        { label: 'Stay', icon: 'fight', orders: [] },
+        { label: 'Back off', icon: 'back', orders: [{ at: 0.8, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }], call: 'MARKSMAN: BACK OFF',
+          failWhy: 'Their diver is faster. It chased our marksman down anyway.' },
+        { label: 'Hit mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }], call: 'MARKSMAN: HIT THEIR MAGE',
+          failWhy: 'Walking toward their mage put our marksman in the diver\'s path.' }
+      ] },
+      { id: 'tank', at: 1.5, unit: 'b-tank', label: 'What does our tank do?', default: 0, options: [
+        { label: 'Push in', icon: 'fight', orders: [] },
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'role:support' } }], call: 'TANK: HIT THEIR HEALER',
+          failWhy: 'Nobody stopped the diver. It still killed our marksman.' },
+        { label: 'Guard', icon: 'guard', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'guard:b-marks' } }], call: 'TANK: GUARD OUR MARKSMAN',
+          why: 'The tank peeled the diver off our marksman, and the marksman won the fight.' }
+      ] },
+      { id: 'team', at: 2.5, unit: 'blue', label: 'What does the team do?', default: 0, options: [
+        { label: 'Fight on', icon: 'fight', orders: [] },
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 2.5, unit: 'blue', set: { target: 'role:support' } }], call: 'TEAM: HIT THEIR HEALER',
+          failWhy: 'The diver killed our marksman before we reached their healer.' },
+        { label: 'Back off', icon: 'back', orders: [{ at: 2.5, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }], call: 'TEAM: BACK OFF',
+          failWhy: 'Backing off did not shake the diver off our marksman.' }
+      ] }
+    ]
+  };
+  root.BP = root.BP || {};
+  (root.BP.fights = root.BP.fights || []).push(fight);
+  if (typeof module !== 'undefined' && module.exports) module.exports = fight;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - offline booth data: leaderboard (fewest runs, then time), per-fight booth stats,
+ * operator settings (fights per session, coach's call per fight, PIN). Everything lives in localStorage,
+ * or any object with getItem/setItem, so the booth keeps working with no Wi-Fi. Never used by the sim. */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+  var KEY = 'breakpoint.booth.v1';
+  var TOP = 10;
+  // Three-letter tags that should not appear on a public screen at a family-friendly event.
+  var BLOCKED = ['ASS', 'FUK', 'FUC', 'FCK', 'SEX', 'CUM', 'TIT', 'DIK', 'DIC', 'COK', 'KKK', 'NIG',
+    'FAG', 'NAZ', 'WTF', 'PUS', 'VAG', 'ANL', 'XXX', 'POO', 'PIS', 'SHT', 'HOE', 'CNT'];
+
+  function memoryStore() {
+    var d = {};
+    return { getItem: function (k) { return Object.prototype.hasOwnProperty.call(d, k) ? d[k] : null; },
+      setItem: function (k, v) { d[k] = String(v); }, removeItem: function (k) { delete d[k]; } };
+  }
+  function browserStore() {
+    try { var s = root.localStorage; s.setItem(KEY + '.probe', '1'); s.removeItem(KEY + '.probe'); return s; } catch (e) { return null; }
+  }
+
+  function sanitizeInitials(raw) {
+    var s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3);
+    if (!s) return '???';
+    return BLOCKED.indexOf(s) >= 0 ? '???' : s;
+  }
+  function editKey(decisionId, option) { return decisionId + ':' + option; }
+
+  function defaults() {
+    return { version: 1, nextId: 1, settings: { sessionFights: 2, pin: '0909', coach: {} }, scores: [], stats: {} };
+  }
+  function valid(d) { return d && d.version === 1 && d.settings && Array.isArray(d.scores) && d.stats && typeof d.nextId === 'number'; }
+
+  function createBooth(store) {
+    store = store || browserStore() || memoryStore();
+    var data;
+    try { data = JSON.parse(store.getItem(KEY)); } catch (e) { data = null; }
+    if (!valid(data)) data = defaults();
+    function save() { try { store.setItem(KEY, JSON.stringify(data)); } catch (e) { /* full or blocked: keep playing */ } }
+
+    function cmp(a, b) { return a.runs - b.runs || a.time - b.time || a.id - b.id; }
+    // Scores only compete with sessions of the same length.
+    function board(fights) {
+      return data.scores.filter(function (s) { return s.fights === fights; }).sort(cmp).slice(0, TOP);
+    }
+    // 1-based place this result would take, or 0 when it would not make the top 10.
+    function rankFor(runs, time, fights) {
+      var list = board(fights), place = 1;
+      for (var i = 0; i < list.length; i++) if (cmp(list[i], { runs: runs, time: time, id: Infinity }) < 0) place++;
+      return place <= TOP ? place : 0;
+    }
+    function addScore(initials, runs, time, fights) {
+      var s = { id: data.nextId++, initials: sanitizeInitials(initials), runs: runs, time: Math.round(time * 10) / 10, fights: fights };
+      data.scores.push(s);
+      // keep storage small: drop anything that can no longer reach any board
+      var keep = {};
+      [1, 2, 3].forEach(function (n) { board(n).forEach(function (x) { keep[x.id] = true; }); });
+      data.scores = data.scores.filter(function (x) { return keep[x.id]; });
+      save();
+      var list = board(fights);
+      for (var i = 0; i < list.length; i++) if (list[i].id === s.id) return { id: s.id, rank: i + 1 };
+      return { id: s.id, rank: 0 };
+    }
+
+    // Booth stats, per fight: plays, fixes found on the first run, and which edit fixed it.
+    function recordFight(fightId, runs, key) {
+      var st = data.stats[fightId] || (data.stats[fightId] = { plays: 0, firstRun: 0, edits: {} });
+      st.plays++; if (runs === 1) st.firstRun++;
+      if (key) st.edits[key] = (st.edits[key] || 0) + 1;
+      save();
+      return firstRun(fightId);
+    }
+    function firstRun(fightId) {
+      var st = data.stats[fightId];
+      if (!st || !st.plays) return { plays: 0, pct: 0 };
+      return { plays: st.plays, pct: Math.round(100 * st.firstRun / st.plays) };
+    }
+
+    // Coach's call: unset means the first winning edit; null means the operator cleared it.
+    function coachPick(fightId, wins) {
+      var c = data.settings.coach[fightId];
+      if (c === undefined) return wins && wins.length ? editKey(wins[0].decision, wins[0].option) : null;
+      return c;
+    }
+    function setCoachPick(fightId, key) { data.settings.coach[fightId] = key; save(); }
+    function sessionFights() { return data.settings.sessionFights; }
+    function setSessionFights(n) { data.settings.sessionFights = Math.max(1, Math.min(3, n | 0)); save(); }
+    function checkPin(pin) { return String(pin) === String(data.settings.pin); }
+    function clearBoard() { data.scores = []; save(); }
+    function clearStats() { data.stats = {}; save(); }
+
+    return { board: board, rankFor: rankFor, addScore: addScore, recordFight: recordFight, firstRun: firstRun,
+      coachPick: coachPick, setCoachPick: setCoachPick, sessionFights: sessionFights, setSessionFights: setSessionFights,
+      checkPin: checkPin, clearBoard: clearBoard, clearStats: clearStats, TOP: TOP };
+  }
+
+  var api = { createBooth: createBooth, memoryStore: memoryStore, sanitizeInitials: sanitizeInitials, editKey: editKey, KEY: KEY };
+  BP.booth = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - tiny synthesized sounds (Web Audio, nothing to license). Optional: silently does nothing
+ * where Web Audio is missing. 'call' is the stinger under THE CALL flash; 'cheer' is a synth crowd. */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+
+  function createAudio() {
+    var ctx = null, noise = null, muted = false;
+    function unlock() {
+      if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+      var AC = root.AudioContext || root.webkitAudioContext; if (!AC) return;
+      ctx = new AC();
+      // one second of white noise from a fixed LCG (no Math.random anywhere in the game)
+      noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      var ch = noise.getChannelData(0), s = 12345;
+      for (var i = 0; i < ch.length; i++) { s = (s * 1103515245 + 12345) >>> 0; ch[i] = (s / 4294967296) * 2 - 1; }
+    }
+    function tone(f, start, dur, type, vol, f2) {
+      var o = ctx.createOscillator(), gn = ctx.createGain(), t0 = ctx.currentTime + start;
+      o.type = type || 'square'; o.frequency.setValueAtTime(f, t0);
+      if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
+      gn.gain.setValueAtTime(vol || 0.06, t0); gn.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(gn); gn.connect(ctx.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+    }
+    // filtered noise with an attack/hold/release envelope
+    function hiss(start, attack, hold, release, freq, q, vol) {
+      var src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), gn = ctx.createGain(), t0 = ctx.currentTime + start;
+      src.buffer = noise; src.loop = true; bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = q;
+      gn.gain.setValueAtTime(0.0001, t0); gn.gain.exponentialRampToValueAtTime(vol, t0 + attack);
+      gn.gain.setValueAtTime(vol, t0 + attack + hold); gn.gain.exponentialRampToValueAtTime(0.0001, t0 + attack + hold + release);
+      src.connect(bp); bp.connect(gn); gn.connect(ctx.destination);
+      src.start(t0, (start * 7.31) % 0.9); src.stop(t0 + attack + hold + release + 0.05);
+    }
+    function play(name) {
+      if (!ctx || muted) return;
+      if (name === 'tap') tone(880, 0, 0.08, 'square', 0.05);
+      else if (name === 'pick') tone(660, 0, 0.07, 'triangle', 0.08);
+      else if (name === 'run') { tone(440, 0, 0.1, 'square'); tone(660, 0.08, 0.12, 'square'); }
+      else if (name === 'start') { tone(523, 0, 0.1, 'triangle', 0.1); tone(784, 0.1, 0.15, 'triangle', 0.1); }
+      else if (name === 'crash') { tone(160, 0, 0.35, 'sawtooth', 0.08); tone(110, 0.15, 0.4, 'sawtooth', 0.08); }
+      else if (name === 'fail') { tone(220, 0, 0.18, 'sawtooth', 0.07); tone(150, 0.16, 0.3, 'sawtooth', 0.07); }
+      else if (name === 'freeze') { tone(1320, 0, 0.12, 'triangle', 0.08); tone(990, 0.06, 0.2, 'triangle', 0.06); }
+      else if (name === 'call') {   // stinger: riser, a sub drop and a bright stab
+        hiss(0, 0.25, 0.05, 0.15, 2400, 0.8, 0.12);
+        tone(150, 0.28, 0.6, 'sine', 0.35, 45);
+        [392, 494, 587, 784].forEach(function (f) { tone(f, 0.3, 0.45, 'sawtooth', 0.045); });
+      } else if (name === 'pass') { [523, 659, 784, 1046].forEach(function (f, i) { tone(f, i * 0.09, 0.2, 'triangle', 0.1); }); }
+      else if (name === 'cheer') {  // crowd: a swell of band-passed noise with claps on top
+        hiss(0.1, 0.35, 1.3, 1.2, 1100, 0.6, 0.22);
+        hiss(0.15, 0.4, 1.2, 1.1, 2600, 1.2, 0.08);
+        for (var k = 0; k < 18; k++) hiss(0.2 + k * 0.11 + ((k * 37) % 7) * 0.012, 0.005, 0.01, 0.06, 1800 + (k % 5) * 300, 1.5, 0.25);
+        [523, 659, 784, 1046].forEach(function (f, i) { tone(f, i * 0.09, 0.22, 'triangle', 0.09); });
+      }
+    }
+    return { unlock: unlock, play: play, setMuted: function (m) { muted = !!m; } };
+  }
+
+  BP.createAudio = createAudio;
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createAudio: createAudio };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - canvas renderer. Draws one frame from a plain view object; owns no game state.
+ * Logical size 1920x1080; the page scales the canvas to fit. Layout helpers are shared with game.js
+ * so hit areas always match what is drawn. Original IDE-style skin: gutter, diamonds, Run, Watches. */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+  var sim = BP.sim || (typeof require === 'function' ? require('./sim.js') : null);
+
+  var W = 1920, H = 1080;
+  var C = {
+    bg: '#17181b', panel: '#232529', panel2: '#2b2d31', line: '#3a3d42', text: '#eef0f3', muted: '#8d9199',
+    blue: '#38b6ff', blueDark: '#0b5c8c', white: '#ffffff', red: '#ff4f5e', redDark: '#7a1c25',
+    amber: '#ffc542', green: '#4fd67a', greenDark: '#1d6b39', heal: '#6dffa0', shield: '#9be7ff', blast: '#ff8a3d'
+  };
+  var MONO = '"JetBrains Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  var SANS = 'Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, "DejaVu Sans", sans-serif';
+
+  var S = 1.2;
+  var L = {
+    arena: { x: 40, y: 92, w: sim.WORLD.w * S, h: sim.WORLD.h * S },      // 1440 x 744
+    watches: { x: 1504, y: 92, w: 376, h: 744 },
+    gutter: { x: 200, y: 858, w: 1280, h: 92 },                         // diamonds live here
+    track: { x: 200, y: 962, w: 1280, h: 44 },
+    rewind: { x: 40, y: 870, w: 136, h: 150 },
+    run: { x: 1504, y: 858, w: 376, h: 190 },
+    span: 10.5                                                          // seconds shown on the timeline
+  };
+  function wx(x) { return L.arena.x + x * S; }
+  function wy(y) { return L.arena.y + y * S; }
+  function tx(t) { return L.track.x + Math.max(0, Math.min(1, t / L.span)) * L.track.w; }
+  function tFromX(x) { return Math.max(0, Math.min(L.span, (x - L.track.x) / L.track.w * L.span)); }
+  function diamondPos(d) { return { x: tx(d.at), y: L.gutter.y + 46 }; }
+  // Option tiles live in a compact panel placed where it covers no unit at the breakpoint's moment:
+  // a row of tiles, or a column when a row cannot fit anywhere clear.
+  // Three layouts, tried in this order: a row of tall tiles, a strip of wide tiles, a column of wide tiles.
+  var LAYOUTS = {
+    row: { w: 214, h: 138, gap: 14, pad: 14, q: 52, dir: 'x' },
+    strip: { w: 300, h: 82, gap: 12, pad: 14, q: 52, dir: 'x' },
+    col: { w: 390, h: 92, gap: 12, pad: 14, q: 52, dir: 'y' }
+  };
+  var ORDER = ['row', 'strip', 'col'];
+  function panelSize(n, kind) {
+    var t = LAYOUTS[kind];
+    return t.dir === 'y' ? { w: t.w + 2 * t.pad, h: t.pad + t.q + n * t.h + (n - 1) * t.gap + t.pad }
+      : { w: n * t.w + (n - 1) * t.gap + 2 * t.pad, h: t.pad + t.q + t.h + t.pad };
+  }
+  // Screen boxes of everything a panel must not hide: each live unit with its HP bar and focus ring.
+  function unitBoxes(frame, units) {
+    var out = [];
+    frame.forEach(function (f, k) {
+      if (!f.alive) return;
+      var x = wx(f.x), y = wy(f.y), r = units[k].radius * S * 1.25;
+      out.push({ k: k, x0: x - r - 18, y0: y - r - 36, x1: x + r + 18, y1: y + r + 18 });
+    });
+    return out;
+  }
+  function tilePanel(frame, units, n, idx, important) {
+    idx = idx || []; important = important || [];
+    var a = L.arena, boxes = unitBoxes(frame, units), cx = 0, cy = 0;
+    boxes.push({ k: -1, x0: a.x + 50, y0: a.y + 10, x1: a.x + 256, y1: a.y + 72 });   // the PAUSED chip
+    idx.forEach(function (k) { cx += wx(frame[k].x); cy += wy(frame[k].y); });
+    if (idx.length) { cx /= idx.length; cy /= idx.length; } else { cx = a.x + a.w / 2; cy = a.y + a.h / 2; }
+    var best = null;
+    ORDER.forEach(function (kind, li) {
+      var sz = panelSize(n, kind);
+      for (var y = a.y + 8; y + sz.h <= a.y + a.h - 8; y += 12) {
+        for (var x = a.x + 8; x + sz.w <= a.x + a.w - 8; x += 12) {
+          var cost = 0;
+          for (var b = 0; b < boxes.length; b++) {
+            var q = boxes[b];
+            if (q.x1 <= x || q.x0 >= x + sz.w || q.y1 <= y || q.y0 >= y + sz.h) continue;
+            cost += idx.indexOf(q.k) >= 0 ? 20 : (important.indexOf(q.k) >= 0 ? 6 : 1);
+          }
+          var dx = x + sz.w / 2 - cx, dy = y + sz.h / 2 - cy;
+          var score = cost * 1e8 + li * 1e7 + dx * dx + dy * dy;   // clear first, then the preferred layout, then close by
+          if (!best || score < best.score) best = { x: x, y: y, w: sz.w, h: sz.h, kind: kind, cost: cost, score: score, n: n };
+        }
+      }
+    });
+    return best;
+  }
+
+  function tileRects(n, panel) {
+    var out = [], t = LAYOUTS[panel.kind];
+    for (var i = 0; i < n; i++) {
+      out.push(t.dir === 'y' ? { x: panel.x + t.pad, y: panel.y + t.pad + t.q + i * (t.h + t.gap), w: t.w, h: t.h }
+        : { x: panel.x + t.pad + i * (t.w + t.gap), y: panel.y + t.pad + t.q, w: t.w, h: t.h });
+    }
+    return out;
+  }
+
+  function inRect(p, r) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
+
+  // ---------- timeline sampling ----------
+  function frameAt(run, t) {
+    var fl = run.frames, f = t / run.dt;
+    var i = Math.max(0, Math.min(fl.length - 1, Math.floor(f)));
+    var j = Math.min(fl.length - 1, i + 1), a = Math.max(0, Math.min(1, f - i));
+    var A = fl[i], B = fl[j];
+    return A.map(function (u, k) {
+      var v = B[k];
+      return { x: u[0] + (v[0] - u[0]) * a, y: u[1] + (v[1] - u[1]) * a, hp: u[2], shield: u[3], alive: !!u[4], target: u[5], act: u[6] };
+    });
+  }
+  function eventsBetween(run, t0, t1) {
+    var ev = run.events, out = [];
+    for (var k = 0; k < ev.length; k++) { var e = ev[k]; if (e.t > t1) break; if (e.t >= t0) out.push(e); }
+    return out;
+  }
+
+  // ---------- primitives ----------
+  function rr(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+  }
+  function text(ctx, s, x, y, size, color, align, font, weight) {
+    ctx.font = (weight || '700') + ' ' + size + 'px ' + (font || SANS);
+    ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(s, x, y);
+  }
+  function diamond(ctx, x, y, r) {
+    ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
+  }
+
+  // Role glyphs: original simple pictograms, drawn white on the unit disc.
+  function glyph(ctx, role, x, y, r, color) {
+    ctx.save(); ctx.translate(x, y);
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = Math.max(2, r * 0.16); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    var s = r * 0.55;
+    if (role === 'tank') {
+      ctx.beginPath(); ctx.moveTo(-s, -s * 0.8); ctx.lineTo(s, -s * 0.8); ctx.lineTo(s, s * 0.1);
+      ctx.quadraticCurveTo(s * 0.8, s * 0.8, 0, s * 1.05); ctx.quadraticCurveTo(-s * 0.8, s * 0.8, -s, s * 0.1); ctx.closePath(); ctx.fill();
+    } else if (role === 'fighter') {
+      ctx.lineWidth = Math.max(3, r * 0.2);
+      ctx.beginPath(); ctx.moveTo(-s, -s); ctx.lineTo(s, s); ctx.moveTo(s, -s); ctx.lineTo(-s, s); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-s * 1.05, -s * 0.45); ctx.lineTo(-s * 0.45, -s * 1.05); ctx.moveTo(s * 1.05, -s * 0.45); ctx.lineTo(s * 0.45, -s * 1.05); ctx.stroke();
+    } else if (role === 'marksman') {
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.85, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -s * 1.15); ctx.lineTo(0, s * 1.15); ctx.moveTo(-s * 1.15, 0); ctx.lineTo(s * 1.15, 0); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.18, 0, Math.PI * 2); ctx.fill();
+    } else if (role === 'mage') {
+      ctx.beginPath();
+      for (var k = 0; k < 8; k++) { var a = -Math.PI / 2 + k * Math.PI / 4, rad = k % 2 ? s * 0.38 : s * 1.1; ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad); }
+      ctx.closePath(); ctx.fill();
+    } else if (role === 'support') {
+      var b = s * 0.36;
+      ctx.beginPath(); ctx.rect(-b, -s, 2 * b, 2 * s); ctx.rect(-s, -b, 2 * s, 2 * b); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function unitDisc(ctx, team, role, x, y, r, alpha, hollow) {
+    ctx.save(); ctx.globalAlpha = alpha;
+    var fill = team === 'blue' ? C.blue : C.red, edge = team === 'blue' ? C.white : '#ffd6da';
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (hollow) { ctx.setLineDash([8, 7]); ctx.lineWidth = 3; ctx.strokeStyle = fill; ctx.stroke(); ctx.setLineDash([]); glyph(ctx, role, x, y, r, fill); }
+    else {
+      ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = edge; ctx.stroke();
+      glyph(ctx, role, x, y, r, team === 'blue' ? C.white : '#2a0d10');
+    }
+    ctx.restore();
+  }
+
+  // ---------- panels ----------
+  function drawTopBar(ctx, v) {
+    ctx.fillStyle = C.panel; ctx.fillRect(0, 0, W, 72);
+    ctx.fillStyle = C.line; ctx.fillRect(0, 72, W, 2);
+    ctx.fillStyle = C.amber; diamond(ctx, 52, 36, 16); ctx.fill();
+    text(ctx, 'BREAKPOINT', 82, 37, 32, C.text, 'left', MONO, '800');
+    if (v.fight) {
+      rr(ctx, 400, 12, 330, 60, 10); ctx.fillStyle = C.panel2; ctx.fill();
+      ctx.fillStyle = C.amber; ctx.fillRect(400, 66, 330, 6);
+      text(ctx, v.fight.id.replace('-', '_') + '.js', 426, 42, 28, C.text, 'left', MONO, '600');
+      for (var k = 0; k < 3; k++) {
+        ctx.beginPath(); ctx.arc(658 + k * 22, 42, 7, 0, Math.PI * 2);
+        ctx.fillStyle = k < v.fight.tier ? C.amber : C.line; ctx.fill();
+      }
+    }
+    if (v.session) {
+      var secs = Math.floor(v.session.time);   // one clock at a time: the session clock only while paused
+      if (v.session.clock) text(ctx, '⏱ ' + Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'), 1560, 37, 30, C.text, 'left', MONO, '700');
+      text(ctx, '▶ ' + v.session.runs, 1770, 37, 30, C.green, 'left', MONO, '700');
+      for (var f = 0; f < v.session.total; f++) {
+        var x = 1100 + f * 56;
+        diamond(ctx, x, 37, 16);
+        ctx.fillStyle = f < v.session.fixed ? C.green : (f === v.session.index ? C.amber : C.line); ctx.fill();
+      }
+    }
+  }
+
+  // Original arena: a lit grid floor with two spawn pads, a soft vignette, no lanes, towers or minimap.
+  function drawArenaFloor(ctx, v) {
+    var a = L.arena;
+    ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
+    var bg = ctx.createLinearGradient(a.x, a.y, a.x, a.y + a.h);
+    bg.addColorStop(0, '#1f2328'); bg.addColorStop(1, '#191c20');
+    ctx.fillStyle = bg; ctx.fillRect(a.x, a.y, a.w, a.h);
+    // floor grid: thin lines every 60 world px, a brighter line every 4th
+    for (var gx = 0; gx <= sim.WORLD.w; gx += 60) {
+      ctx.fillStyle = gx % 240 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.028)'; ctx.fillRect(wx(gx) - 1, a.y, 2, a.h);
+    }
+    for (var gy = 0; gy <= sim.WORLD.h; gy += 60) {
+      ctx.fillStyle = gy % 240 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.028)'; ctx.fillRect(a.x, wy(gy) - 1, a.w, 2);
+    }
+    // spawn pads: rounded platforms with a team-coloured rim and chevrons pointing at the middle
+    [['blue', 175, 1], ['red', 1025, -1]].forEach(function (p) {
+      var col = p[0] === 'blue' ? '56,182,255' : '255,79,94', px = wx(p[1]), py = wy(310), w = 300, h = 560;
+      var glow = ctx.createRadialGradient(px, py, 20, px, py, 360);
+      glow.addColorStop(0, 'rgba(' + col + ',0.13)'); glow.addColorStop(1, 'rgba(' + col + ',0)');
+      ctx.fillStyle = glow; ctx.fillRect(px - 380, py - 380, 760, 760);
+      rr(ctx, px - w / 2, py - h / 2, w, h, 40); ctx.fillStyle = 'rgba(' + col + ',0.05)'; ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(' + col + ',0.35)'; ctx.stroke();
+      ctx.strokeStyle = 'rgba(' + col + ',0.22)'; ctx.lineWidth = 6;
+      for (var c = -1; c <= 1; c++) {
+        var cx = px + p[2] * (w / 2 + 40), cy = py + c * 70;
+        ctx.beginPath(); ctx.moveTo(cx - p[2] * 14, cy - 18); ctx.lineTo(cx + p[2] * 8, cy); ctx.lineTo(cx - p[2] * 14, cy + 18); ctx.stroke();
+      }
+    });
+    // centre ring
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(wx(600), wy(310), 120, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(wx(600), wy(310), 10, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fill();
+    // who is who, in words (no team logos)
+    ctx.globalAlpha = 0.5;
+    text(ctx, 'YOU', a.x + 30, a.y + a.h - 40, 46, C.blue, 'left', MONO, '800');
+    text(ctx, 'ENEMY', a.x + a.w - 30, a.y + a.h - 40, 46, C.red, 'right', MONO, '800');
+    ctx.globalAlpha = 1;
+    // light vignette
+    var vg = ctx.createRadialGradient(a.x + a.w / 2, a.y + a.h / 2, a.h * 0.45, a.x + a.w / 2, a.y + a.h / 2, a.w * 0.62);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.42)');
+    ctx.fillStyle = vg; ctx.fillRect(a.x, a.y, a.w, a.h);
+    ctx.restore();
+    ctx.strokeStyle = C.line; ctx.lineWidth = 2; rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.stroke();
+  }
+
+  function warnSign(ctx, x, y, size, now) {   // a pulsing ⚠ with a dark outline, readable on any floor
+    var k = 1 + 0.12 * Math.sin(now * 8);
+    ctx.save(); ctx.translate(x, y); ctx.scale(k, k);
+    ctx.font = '900 ' + size + 'px ' + SANS; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = size * 0.1; ctx.strokeStyle = '#140405'; ctx.strokeText('⚠', 0, 0);
+    ctx.fillStyle = '#ff4f5e'; ctx.fillText('⚠', 0, 0); ctx.restore();
+  }
+
+  function drawFight(ctx, v) {
+    var run = v.run, t = v.t, units = run.units;
+    var fr = frameAt(run, t);
+    var a = L.arena, pulse = 0.5 + 0.5 * Math.sin(v.now * 8), warns = [];
+    ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
+
+    // telegraphed blasts: a thick pulsing warning ring with a big ⚠, filling up until it lands
+    run.events.forEach(function (e) {
+      if (e.type === 'blast-warn' && t >= e.t && t < e.landT) {
+        var p = (t - e.t) / (e.landT - e.t);
+        ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,138,61,' + (0.14 + 0.2 * p + 0.08 * pulse) + ')'; ctx.fill();
+        ctx.lineWidth = 8 + 5 * pulse; ctx.strokeStyle = C.blast; ctx.setLineDash([22, 14]); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S * p, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,138,61,0.35)'; ctx.fill();
+        warns.push([wx(e.x), wy(e.y)]);
+      }
+      if (e.type === 'blast' && t >= e.t && t < e.t + 0.4) {
+        var q = (t - e.t) / 0.4;
+        ctx.beginPath(); ctx.arc(wx(e.x), wy(e.y), e.r * S * (1 + q * 0.3), 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,200,120,' + (0.7 * (1 - q)) + ')'; ctx.fill();
+      }
+    });
+
+    // heal beams, attack tracers, shield pops (recent events only)
+    eventsBetween(run, t - 0.3, t).forEach(function (e) {
+      var age = (t - e.t) / 0.3;
+      if (e.type === 'heal') {
+        var s = fr[e.from], d = fr[e.to];
+        ctx.strokeStyle = 'rgba(109,255,160,' + (0.9 * (1 - age)) + ')'; ctx.lineWidth = 10;
+        ctx.beginPath(); ctx.moveTo(wx(s.x), wy(s.y)); ctx.lineTo(wx(d.x), wy(d.y)); ctx.stroke();
+      } else if (e.type === 'hit' && age < 0.6) {
+        var p1 = fr[e.from], p2 = fr[e.to];
+        var col = units[e.from].team === 'blue' ? '255,255,255' : '255,120,130';
+        ctx.strokeStyle = 'rgba(' + col + ',' + (0.8 * (1 - age / 0.6)) + ')'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(wx(p1.x), wy(p1.y)); ctx.lineTo(wx(p2.x), wy(p2.y)); ctx.stroke();
+      } else if (e.type === 'shield') {
+        var sd = fr[e.to];
+        ctx.strokeStyle = 'rgba(155,231,255,' + (1 - age) + ')'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.arc(wx(sd.x), wy(sd.y), 60 + age * 30, 0, Math.PI * 2); ctx.stroke();
+      }
+    });
+
+    // tells: an enemy's aim line, e.g. a diver heading for our backline, with a big pulsing ⚠ on the victim
+    (v.fight && v.fight.tells || []).forEach(function (tl) {
+      if (tl.type !== 'aim') return;
+      var k = -1; units.forEach(function (u, i) { if (u.id === tl.unit) k = i; });
+      if (k < 0 || !fr[k].alive || fr[k].target < 0 || !fr[fr[k].target].alive) return;
+      var s0 = fr[k], s1 = fr[s0.target];
+      ctx.strokeStyle = 'rgba(255,79,94,' + (0.65 + 0.35 * pulse) + ')'; ctx.lineWidth = 10 + 4 * pulse; ctx.setLineDash([26, 16]);
+      ctx.beginPath(); ctx.moveTo(wx(s0.x), wy(s0.y)); ctx.lineTo(wx(s1.x), wy(s1.y)); ctx.stroke(); ctx.setLineDash([]);
+      // the ⚠ sits just past the victim, on the far side from the attacker
+      var dx = s1.x - s0.x, dy = s1.y - s0.y, dl = Math.sqrt(dx * dx + dy * dy) || 1;
+      warns.push([wx(s1.x) + dx / dl * 110, wy(s1.y) + dy / dl * 110]);
+    });
+
+    // focus line for the highlighted unit(s)
+    (v.highlight && v.highlight.length <= 2 ? v.highlight : []).forEach(function (k) {
+      var u = fr[k]; if (!u.alive || u.target < 0) return;
+      var tg = fr[u.target];
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 5; ctx.setLineDash([16, 12]);
+      ctx.beginPath(); ctx.moveTo(wx(u.x), wy(u.y)); ctx.lineTo(wx(tg.x), wy(tg.y)); ctx.stroke(); ctx.setLineDash([]);
+    });
+
+    // soft shadows under live units
+    fr.forEach(function (u, k) {
+      if (!u.alive) return;
+      var r = units[k].radius * S * 1.25;
+      ctx.save(); ctx.globalAlpha = 0.45; ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.ellipse(wx(u.x) + 4, wy(u.y) + r * 0.85, r * 1.05, r * 0.38, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    });
+    // units: dead markers, then live discs with HP bars
+    fr.forEach(function (u, k) {
+      var info = units[k], r = info.radius * S * 1.25, x = wx(u.x), y = wy(u.y);
+      if (!u.alive) {
+        ctx.strokeStyle = info.team === 'blue' ? 'rgba(56,182,255,0.45)' : 'rgba(255,79,94,0.45)'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(x - 18, y - 18); ctx.lineTo(x + 18, y + 18); ctx.moveTo(x + 18, y - 18); ctx.lineTo(x - 18, y + 18); ctx.stroke();
+        return;
+      }
+      if ((v.highlight || []).indexOf(k) >= 0) {
+        ctx.beginPath(); ctx.arc(x, y, r + 14 + pulse * 6, 0, Math.PI * 2); ctx.strokeStyle = C.amber; ctx.lineWidth = 6; ctx.stroke();
+      }
+      unitDisc(ctx, info.team, info.role, x, y, r, 1, false);
+      if (u.shield > 0) { ctx.beginPath(); ctx.arc(x, y, r + 7, 0, Math.PI * 2); ctx.strokeStyle = C.shield; ctx.lineWidth = 6; ctx.stroke(); }
+      var bw = r * 2 + 8, frac = Math.max(0, u.hp / info.maxHp);
+      ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(x - bw / 2, y - r - 22, bw, 12);
+      ctx.fillStyle = frac > 0.5 ? (info.team === 'blue' ? C.blue : C.red) : (frac > 0.25 ? C.amber : '#ff3b3b');
+      ctx.fillRect(x - bw / 2 + 2, y - r - 20, (bw - 4) * frac, 8);
+    });
+    warns.forEach(function (w) { warnSign(ctx, w[0], w[1], 120, v.now); });   // tells sit above the units
+    ctx.restore();
+  }
+
+  // Floating combat numbers: drawn last over the arena, big, with a dark outline. Heals green, big hits
+  // white on enemies and red on us. Small chip damage is left out so the numbers stay readable.
+  function drawNumbers(ctx, v) {
+    if (!v.run) return;
+    var run = v.run, t = v.t, units = run.units, fr = frameAt(run, t), a = L.arena;
+    ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    // damage first, heals on top (a busy healer is the clue in fight 1)
+    var list = eventsBetween(run, t - 0.85, t).filter(function (e) { return e.type === 'heal' || ((e.type === 'hit' || e.type === 'blast-hit') && e.amt >= 200); });
+    list.sort(function (p, q) { return (p.type === 'heal') - (q.type === 'heal'); });
+    list.forEach(function (e) {
+      var heal = e.type === 'heal';
+      var age = (t - e.t) / 0.85, d = fr[e.to], big = e.amt >= 150;
+      var size = big ? 64 : 46, side = heal ? 72 : -72, hx = wx(d.x) + side, hy = wy(d.y) - 64 - age * 50;
+      var col = heal ? C.heal : (units[e.to].team === 'blue' ? '#ff6b78' : C.white);
+      ctx.globalAlpha = Math.min(1, (1 - age) * 1.6);
+      ctx.font = '900 ' + size + 'px ' + SANS; ctx.lineWidth = size * 0.2; ctx.strokeStyle = '#08090b';
+      var s = (heal ? '+' : '-') + e.amt;
+      ctx.strokeText(s, hx, hy); ctx.fillStyle = col; ctx.fillText(s, hx, hy);
+    });
+    ctx.restore();
+  }
+
+  function drawWatches(ctx, v) {
+    var p = L.watches;
+    rr(ctx, p.x, p.y, p.w, p.h, 14); ctx.fillStyle = C.panel; ctx.fill();
+    text(ctx, 'HP', p.x + 24, p.y + 32, 24, C.muted, 'left', MONO, '800');
+    text(ctx, 'YOU', p.x + p.w - 24, p.y + 32, 24, C.blue, 'right', MONO, '800');
+    text(ctx, 'ENEMY', p.x + p.w - 24, p.y + 80 + 5 * 64 + 4, 24, C.red, 'right', MONO, '800');
+    if (!v.run) return;
+    var fr = frameAt(v.run, v.t), units = v.run.units;
+    var order = units.map(function (u, k) { return k; });
+    order.forEach(function (k, row) {
+      var u = units[k], f = fr[k], y = p.y + 84 + row * 64 + (u.team === 'red' ? 40 : 0);
+      unitDisc(ctx, u.team, u.role, p.x + 44, y, 22, f.alive ? 1 : 0.3, false);
+      var bx = p.x + 82, bw = p.w - 110, frac = Math.max(0, f.hp / u.maxHp);
+      ctx.fillStyle = '#15171a'; rr(ctx, bx, y - 13, bw, 26, 6); ctx.fill();
+      if (f.alive) {
+        ctx.fillStyle = u.team === 'blue' ? C.blue : C.red;
+        rr(ctx, bx + 3, y - 10, Math.max(6, (bw - 6) * frac), 20, 5); ctx.fill();
+        if (f.shield > 0) { ctx.fillStyle = C.shield; ctx.fillRect(bx + 3 + (bw - 6) * frac, y - 10, Math.min(bw * 0.3, f.shield / u.maxHp * (bw - 6)), 20); }
+      } else {
+        ctx.strokeStyle = '#5a5f66'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(bx + 10, y); ctx.lineTo(bx + bw - 10, y); ctx.stroke();
+      }
+      if ((v.highlight || []).indexOf(k) >= 0) { ctx.strokeStyle = C.amber; ctx.lineWidth = 3; rr(ctx, p.x + 12, y - 28, p.w - 24, 56, 10); ctx.stroke(); }
+    });
+    ctx.fillStyle = C.line; ctx.fillRect(p.x + 20, p.y + 80 + 5 * 64 - 14, p.w - 40, 2);
+    if (!v.run) return;
+  }
+
+  function drawTimeline(ctx, v) {
+    ctx.fillStyle = C.panel; ctx.fillRect(0, 842, W, H - 842);
+    ctx.fillStyle = C.line; ctx.fillRect(0, 842, W, 2);
+    // rewind button
+    var rw = L.rewind;
+    rr(ctx, rw.x, rw.y, rw.w, rw.h, 16); ctx.fillStyle = v.canRewind ? C.panel2 : '#1f2124'; ctx.fill();
+    ctx.save(); ctx.translate(rw.x + rw.w / 2, rw.y + rw.h / 2); ctx.fillStyle = v.canRewind ? C.text : '#4a4e55';
+    for (var k = 0; k < 2; k++) { ctx.beginPath(); ctx.moveTo(-6 + k * 30 - 14, 0); ctx.lineTo(16 + k * 30 - 14, -24); ctx.lineTo(16 + k * 30 - 14, 24); ctx.closePath(); ctx.fill(); }
+    ctx.restore();
+    // gutter strip with time ticks
+    var g = L.gutter, tr = L.track;
+    rr(ctx, g.x - 10, g.y, g.w + 20, g.h, 12); ctx.fillStyle = '#1b1d20'; ctx.fill();
+    rr(ctx, tr.x, tr.y, tr.w, tr.h, 10); ctx.fillStyle = '#15171a'; ctx.fill();
+    for (var s = 0; s <= 10; s++) {
+      var x = tx(s);
+      ctx.fillStyle = '#3d4147'; ctx.fillRect(x - 1, tr.y + tr.h + 4, 2, 10);
+      if (s % 2 === 0) text(ctx, s + 's', x, tr.y + tr.h + 28, 20, C.muted, 'center', MONO, '600');
+    }
+    if (v.run) {
+      // played part of the track, coloured by who is ahead
+      var end = Math.min(v.t, v.run.endT);
+      ctx.fillStyle = v.trackColor || C.blueDark; rr(ctx, tr.x + 3, tr.y + 6, Math.max(0, tx(end) - tr.x - 6), tr.h - 12, 6); ctx.fill();
+      if (v.oldEnd) { // where the original timeline crashed
+        var gx = tx(v.oldEnd);
+        ctx.strokeStyle = C.red; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(gx - 12, tr.y + 10); ctx.lineTo(gx + 12, tr.y + tr.h - 10); ctx.moveTo(gx + 12, tr.y + 10); ctx.lineTo(gx - 12, tr.y + tr.h - 10); ctx.stroke();
+      } else if (v.run.winner === 'red' && v.t >= v.run.endT) {
+        var cx = tx(v.run.endT);
+        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(cx, tr.y + tr.h / 2, 14, 0, Math.PI * 2); ctx.fill();
+      }
+      // playhead
+      var px = tx(v.t);
+      ctx.fillStyle = C.white; ctx.fillRect(px - 3, g.y + 4, 6, tr.y + tr.h - g.y);
+      ctx.beginPath(); ctx.moveTo(px - 14, tr.y + tr.h + 2); ctx.lineTo(px + 14, tr.y + tr.h + 2); ctx.lineTo(px, tr.y + tr.h - 14); ctx.closePath(); ctx.fill();
+    }
+    // breakpoints
+    (v.breakpoints || []).forEach(function (bp) {
+      var p = diamondPos(bp.decision), pulse = 0.5 + 0.5 * Math.sin(v.now * 5 + bp.index);
+      // one highlight style for "look here" (guide, hint, open): a pulsing white halo
+      var r = bp.glow ? 26 + pulse * 7 : 26;
+      if (bp.glow) { ctx.globalAlpha = 0.35 + 0.35 * pulse; ctx.strokeStyle = C.white; ctx.lineWidth = 6; diamond(ctx, p.x, p.y, r + 14); ctx.stroke(); ctx.globalAlpha = 1; }
+      // states: amber = untouched, white with a dot = changed but not run yet, green tick = BUILD PASSED,
+      // red cross badge = a change here already failed (whole diamond red when nothing is left to try)
+      var fill = bp.passed ? C.green : (bp.pending ? C.white : (bp.exhausted ? '#7a2b33' : C.amber));
+      ctx.fillStyle = fill; diamond(ctx, p.x, p.y, r); ctx.fill();
+      ctx.strokeStyle = '#1b1d20'; ctx.lineWidth = 4; diamond(ctx, p.x, p.y, r); ctx.stroke();
+      if (bp.passed) { ctx.strokeStyle = '#0d3b1d'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(p.x - 11, p.y); ctx.lineTo(p.x - 3, p.y + 9); ctx.lineTo(p.x + 12, p.y - 9); ctx.stroke(); }
+      else if (bp.pending) { ctx.fillStyle = C.blueDark; ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI * 2); ctx.fill(); }
+      if (bp.failed && !bp.passed) {
+        var bx = p.x + r * 0.75, by = p.y - r * 0.75;
+        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(bx, by, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = C.white; ctx.lineWidth = 4; ctx.beginPath();
+        ctx.moveTo(bx - 6, by - 6); ctx.lineTo(bx + 6, by + 6); ctx.moveTo(bx + 6, by - 6); ctx.lineTo(bx - 6, by + 6); ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(255,197,66,0.35)'; ctx.fillRect(p.x - 1, p.y + r, 2, L.track.y - p.y - r);
+    });
+    // run button
+    // RUN is dim until a change is picked, then glows and pulses as the obvious next action
+    var rb = L.run, live = v.runReady, glow = live ? 0.5 + 0.5 * Math.sin(v.now * 6) : 0;
+    if (live) {
+      ctx.globalAlpha = 0.35 + 0.4 * glow; var gw = 8 + glow * 14;
+      rr(ctx, rb.x - gw, rb.y - gw, rb.w + 2 * gw, rb.h + 2 * gw, 30); ctx.fillStyle = C.green; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    rr(ctx, rb.x, rb.y, rb.w, rb.h, 20); ctx.fillStyle = live ? '#62f08f' : '#1f2722'; ctx.fill();
+    if (live) { ctx.strokeStyle = C.white; ctx.lineWidth = 4; ctx.stroke(); }
+    ctx.fillStyle = live ? '#0c2a16' : '#34423a';
+    ctx.beginPath(); ctx.moveTo(rb.x + 70, rb.y + 50); ctx.lineTo(rb.x + 140, rb.y + 95); ctx.lineTo(rb.x + 70, rb.y + 140); ctx.closePath(); ctx.fill();
+    text(ctx, 'RUN', rb.x + 170, rb.y + rb.h / 2 + 4, 76, live ? '#0c2a16' : '#34423a', 'left', MONO, '800');
+  }
+
+  // ---------- option tiles ----------
+  function icon(ctx, name, x, y, s) {
+    ctx.save(); ctx.translate(x, y); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    function cross(cx, cy, r) {
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - r - 12, cy); ctx.lineTo(cx - r + 12, cy); ctx.moveTo(cx + r - 12, cy); ctx.lineTo(cx + r + 12, cy);
+      ctx.moveTo(cx, cy - r - 12); ctx.lineTo(cx, cy - r + 12); ctx.moveTo(cx, cy + r - 12); ctx.lineTo(cx, cy + r + 12); ctx.stroke();
+    }
+    if (name.indexOf('focus-') === 0) {
+      unitDisc(ctx, 'red', name.slice(6) === 'support' ? 'support' : name.slice(6), 0, 0, s * 0.42, 1, false);
+      cross(0, 0, s * 0.6);
+    } else if (name === 'nearest') {
+      unitDisc(ctx, 'red', 'tank', s * 0.25, 0, s * 0.32, 1, false);
+      ctx.fillStyle = C.blue; ctx.beginPath(); ctx.arc(-s * 0.6, 0, s * 0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 6; ctx.setLineDash([10, 8]); ctx.beginPath(); ctx.moveTo(-s * 0.38, 0); ctx.lineTo(-s * 0.1, 0); ctx.stroke(); ctx.setLineDash([]);
+    } else if (name === 'lowest') {
+      ctx.fillStyle = '#15171a'; rr(ctx, -s * 0.7, -s * 0.15, s * 1.4, s * 0.3, 8); ctx.fill();
+      ctx.fillStyle = '#ff3b3b'; rr(ctx, -s * 0.66, -s * 0.11, s * 0.3, s * 0.22, 6); ctx.fill();
+      cross(-s * 0.5, 0, s * 0.3);
+    } else if (name === 'back') {
+      ctx.fillStyle = C.text;
+      ctx.beginPath(); ctx.moveTo(-s * 0.7, 0); ctx.lineTo(-s * 0.1, -s * 0.5); ctx.lineTo(-s * 0.1, -s * 0.2); ctx.lineTo(s * 0.7, -s * 0.2);
+      ctx.lineTo(s * 0.7, s * 0.2); ctx.lineTo(-s * 0.1, s * 0.2); ctx.lineTo(-s * 0.1, s * 0.5); ctx.closePath(); ctx.fill();
+    } else if (name === 'go') {
+      ctx.fillStyle = C.text;
+      ctx.beginPath(); ctx.moveTo(s * 0.7, 0); ctx.lineTo(s * 0.1, -s * 0.5); ctx.lineTo(s * 0.1, -s * 0.2); ctx.lineTo(-s * 0.7, -s * 0.2);
+      ctx.lineTo(-s * 0.7, s * 0.2); ctx.lineTo(s * 0.1, s * 0.2); ctx.lineTo(s * 0.1, s * 0.5); ctx.closePath(); ctx.fill();
+    } else if (name === 'wait') {
+      ctx.strokeStyle = C.text; ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.55, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -s * 0.38); ctx.moveTo(0, 0); ctx.lineTo(s * 0.28, s * 0.12); ctx.stroke();
+    } else if (name === 'fight') {
+      glyph(ctx, 'fighter', 0, 0, s * 0.75, C.text);
+    } else if (name === 'guard') {
+      unitDisc(ctx, 'blue', 'marksman', s * 0.25, s * 0.1, s * 0.3, 1, false);
+      glyph(ctx, 'tank', -s * 0.3, -s * 0.05, s * 0.9, C.shield);
+    }
+    ctx.restore();
+  }
+
+  function drawTiles(ctx, v) {
+    if (!v.tiles) return;
+    var P = v.tiles.panel, rects = tileRects(v.tiles.options.length, P), t = LAYOUTS[P.kind];
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 24;
+    rr(ctx, P.x, P.y, P.w, P.h, 20); ctx.fillStyle = 'rgba(16,17,20,0.94)'; ctx.fill(); ctx.restore();
+    rr(ctx, P.x, P.y, P.w, P.h, 20); ctx.strokeStyle = C.amber; ctx.lineWidth = 3; ctx.stroke();
+    if (v.tiles.question) {
+      var qs = 36; ctx.font = '800 ' + qs + 'px ' + SANS;
+      while (qs > 22 && ctx.measureText(v.tiles.question).width > P.w - 2 * t.pad) { qs -= 2; ctx.font = '800 ' + qs + 'px ' + SANS; }
+      text(ctx, v.tiles.question, P.x + P.w / 2, P.y + t.pad + t.q / 2 - 4, qs, C.amber, 'center', SANS, '800');
+    }
+    v.tiles.options.forEach(function (o, i) {
+      var r = rects[i], isDefault = i === v.tiles.defaultIndex, chosen = i === v.tiles.chosen && !isDefault;
+      var tried = v.tiles.tried && v.tiles.tried.indexOf(i) >= 0, wide = r.w > r.h * 2;
+      ctx.save(); if (tried) ctx.globalAlpha = 0.45;
+      rr(ctx, r.x, r.y, r.w, r.h, 16);
+      ctx.fillStyle = chosen ? '#16402a' : C.panel2; ctx.fill();
+      ctx.lineWidth = chosen ? 7 : 4; ctx.strokeStyle = chosen ? C.green : (isDefault ? '#9aa0a8' : (tried ? C.red : C.amber));
+      if (isDefault) ctx.setLineDash([12, 9]);
+      ctx.stroke(); ctx.setLineDash([]);
+      if (wide) { icon(ctx, o.icon, r.x + 56, r.y + r.h / 2, 64); text(ctx, o.label, r.x + 112, r.y + r.h / 2 + 2, 36, C.text, 'left', SANS, '800'); }
+      else { icon(ctx, o.icon, r.x + r.w / 2, r.y + 58, 70); text(ctx, o.label, r.x + r.w / 2, r.y + r.h - 26, 34, C.text, 'center', SANS, '800'); }
+      ctx.restore();
+      if (isDefault) { // the call the team made: labelled, not greyed out (top-right on wide tiles)
+        var tgx = wide ? r.x + r.w - 100 : r.x + 8;
+        rr(ctx, tgx, r.y + 6, 92, 24, 7); ctx.fillStyle = '#3a3d42'; ctx.fill();
+        text(ctx, 'CURRENT', tgx + 46, r.y + 19, 15, C.text, 'center', MONO, '800');
+      }
+      if (tried) {
+        var bx = r.x + r.w - 22, by = r.y + 22;
+        ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(bx, by, 17, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = C.white; ctx.lineWidth = 5; ctx.beginPath();
+        ctx.moveTo(bx - 7, by - 7); ctx.lineTo(bx + 7, by + 7); ctx.moveTo(bx + 7, by - 7); ctx.lineTo(bx - 7, by + 7); ctx.stroke();
+      }
+      if (v.tiles.hint === i) { ctx.strokeStyle = 'rgba(255,197,66,' + (0.5 + 0.5 * Math.sin(v.now * 6)) + ')'; ctx.lineWidth = 6; rr(ctx, r.x - 8, r.y - 8, r.w + 16, r.h + 16, 22); ctx.stroke(); }
+    });
+  }
+
+  function drawPointer(ctx, p, now) {
+    if (!p) return;
+    var bob = Math.sin(now * 5) * 14;
+    ctx.save(); ctx.translate(p.x, p.y - 70 + bob);
+    ctx.fillStyle = C.white; ctx.strokeStyle = '#111'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(-22, 0); ctx.lineTo(-8, 0); ctx.lineTo(-8, -34); ctx.lineTo(8, -34); ctx.lineTo(8, 0); ctx.lineTo(22, 0); ctx.closePath();
+    ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+
+  function banner(ctx, msg, color, dark, sub, k, why) {
+    var a = L.arena, h = why ? 250 : 170, y = a.y + a.h / 2 - h / 2;
+    ctx.save(); ctx.globalAlpha = Math.min(1, k * 4);
+    ctx.fillStyle = dark; ctx.fillRect(a.x, y, a.w, h);
+    ctx.fillStyle = color; ctx.fillRect(a.x, y, 14, h); ctx.fillRect(a.x, y, a.w, 6); ctx.fillRect(a.x, y + h - 6, a.w, 6);
+    text(ctx, msg, a.x + a.w / 2, y + (sub || why ? 66 : h / 2), 76, C.white, 'center', MONO, '800');
+    if (why) {   // the reason, as big as fits on one line
+      var ws = 48; ctx.font = '700 ' + ws + 'px ' + SANS;
+      while (ws > 28 && ctx.measureText(why).width > a.w - 80) { ws -= 2; ctx.font = '700 ' + ws + 'px ' + SANS; }
+      ctx.globalAlpha = Math.min(1, Math.max(0, (k - 0.25) * 3)); text(ctx, why, a.x + a.w / 2, y + 150, ws, '#ffd9dc', 'center', SANS, '700'); ctx.globalAlpha = Math.min(1, k * 4);
+    }
+    if (sub) text(ctx, sub, a.x + a.w / 2, y + (why ? 206 : 128), 30, 'rgba(255,255,255,0.75)', 'center', MONO, '600');
+    ctx.restore();
+  }
+
+  function drawOverlays(ctx, v) {
+    var a = L.arena;
+    if (v.paused) {
+      rr(ctx, a.x + 56, a.y + 16, 190, 50, 10); ctx.fillStyle = 'rgba(255,197,66,0.18)'; ctx.fill();
+      ctx.fillStyle = C.amber; ctx.fillRect(a.x + 76, a.y + 28, 9, 26); ctx.fillRect(a.x + 92, a.y + 28, 9, 26);
+      text(ctx, 'PAUSED', a.x + 116, a.y + 42, 26, C.amber, 'left', MONO, '800');
+    }
+    if (v.instruction) {
+      var it = v.instruction, iw = 900, ix = a.x + a.w / 2;
+      var col = it.tone === 'go' ? C.green : (it.tone === 'hint' ? C.green : (it.tone === 'retry' ? '#ff8a94' : C.text));
+      var iy = a.y + a.h - 90;   // bottom of the arena: keeps the top (where healers and divers sit) clear
+      rr(ctx, ix - iw / 2, iy, iw, 70, 16); ctx.fillStyle = 'rgba(10,11,13,0.86)'; ctx.fill();
+      ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.stroke();
+      text(ctx, it.text, ix, iy + 36, 40, col, 'center', SANS, '800');
+    }
+    if (v.speedLabel) {
+      rr(ctx, a.x + a.w - 250, a.y + 16, 230, 54, 10); ctx.fillStyle = v.slowmo ? 'rgba(255,197,66,0.9)' : 'rgba(56,182,255,0.25)'; ctx.fill();
+      text(ctx, v.speedLabel, a.x + a.w - 135, a.y + 44, 30, v.slowmo ? '#1b1300' : C.text, 'center', MONO, '800');
+    }
+    if (v.banner) {
+      var b = v.banner;
+      if (b.kind === 'crash') banner(ctx, '✖ ' + b.text, C.red, 'rgba(90,14,22,0.94)', b.sub, b.k);
+      if (b.kind === 'failed') banner(ctx, '✖ Tests failed', C.red, 'rgba(90,14,22,0.94)', b.sub, b.k, b.why);
+    }
+  }
+
+  function draw(ctx, v) {
+    var SC = BP.screens;
+    ctx.setTransform(v.scale || 1, 0, 0, v.scale || 1, 0, 0);
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+    if (v.screen === 'results' || v.screen === 'board') { SC.drawResults(ctx, v); if (v.op) SC.drawOperator(ctx, v.op, v.now); return; }
+    drawTopBar(ctx, v);
+    drawArenaFloor(ctx, v);
+    if (v.run) drawFight(ctx, v);
+    drawNumbers(ctx, v);
+    drawWatches(ctx, v);
+    drawTimeline(ctx, v);
+    drawTiles(ctx, v);
+    drawOverlays(ctx, v);
+    if (v.freeze) SC.drawFreeze(ctx, v);
+    drawPointer(ctx, v.pointer, v.now);
+    if (v.screen === 'title') SC.drawTitle(ctx, v);   // under the demo's big moments, so they still read
+    if (v.call) SC.drawCall(ctx, v.call, v.now);
+    if (v.card) SC.drawCard(ctx, v.card, v.now);
+    if (v.op) SC.drawOperator(ctx, v.op, v.now);
+  }
+
+  var api = { W: W, H: H, C: C, L: L, draw: draw, frameAt: frameAt, tx: tx, tFromX: tFromX, diamondPos: diamondPos,
+    tileRects: tileRects, tilePanel: tilePanel, unitBoxes: unitBoxes, panelSize: panelSize, inRect: inRect, rr: rr, text: text, diamond: diamond, unitDisc: unitDisc, glyph: glyph, wx: wx, wy: wy, MONO: MONO, SANS: SANS };
+  BP.render = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - big moments and booth screens, drawn over the arena: THE CALL flash, the freeze caption,
+ * the result card with confetti, the attract title, results + initials, leaderboard, operator panel.
+ * Layout helpers (buttons) are shared with game.js so hit areas always match what is drawn. */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+  var R = BP.render, C = R.C, W = R.W, H = R.H, L = R.L, rr = R.rr, text = R.text, MONO = R.MONO, SANS = R.SANS;
+  var SKY = ['#38b6ff', '#8fd8ff', '#ffffff', '#cdeeff'];
+
+  function fitFont(ctx, s, max, min, width, weight, font) {
+    var size = max; ctx.font = (weight || '800') + ' ' + size + 'px ' + (font || SANS);
+    while (size > min && ctx.measureText(s).width > width) { size -= 4; ctx.font = (weight || '800') + ' ' + size + 'px ' + (font || SANS); }
+    return size;
+  }
+  function outlined(ctx, s, x, y, size, fill, weight, font, align) {
+    ctx.font = (weight || '900') + ' ' + size + 'px ' + (font || SANS); ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(6, size * 0.14); ctx.strokeStyle = '#07080a'; ctx.strokeText(s, x, y);
+    ctx.fillStyle = fill; ctx.fillText(s, x, y);
+  }
+  function button(ctx, b, fill, color, size) {
+    rr(ctx, b.x, b.y, b.w, b.h, 20); ctx.fillStyle = fill; ctx.fill();
+    text(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2 + 3, size || 48, color, 'center', MONO, '800');
+  }
+  function clock(secs) { secs = Math.round(secs); return Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0'); }
+
+  // ---------- THE CALL: the chosen change flashes across the arena before the replay ----------
+  function drawCall(ctx, c, now) {
+    var k = c.k, inK = Math.min(1, k / 0.16), out = Math.max(0, Math.min(1, (c.dur - k) / 0.22));
+    if (k < 0.12) { ctx.save(); ctx.globalAlpha = 0.5 * (1 - k / 0.12); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+    ctx.save(); ctx.globalAlpha = out;
+    ctx.fillStyle = 'rgba(6,8,12,0.86)'; ctx.fillRect(0, 330, W, 400);
+    ctx.fillStyle = C.amber; ctx.fillRect(0, 330, W, 8); ctx.fillRect(0, 722, W, 8);
+    text(ctx, '◆ THE CALL', W / 2, 400, 52, C.amber, 'center', MONO, '800');
+    var size = fitFont(ctx, c.text, 150, 60, W - 140, '900');
+    var sc = 1.35 - 0.35 * inK;
+    ctx.translate(W / 2, 560); ctx.scale(sc, sc);
+    outlined(ctx, c.text, 0, 0, size, C.white, '900');
+    ctx.restore();
+  }
+
+  // ---------- freeze: the moment the change paid off, held still with a caption ----------
+  function drawFreeze(ctx, v) {
+    var f = v.freeze, a = L.arena, pulse = 0.5 + 0.5 * Math.sin(v.now * 10);
+    ctx.save(); rr(ctx, a.x, a.y, a.w, a.h, 14); ctx.clip();
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.18 * Math.max(0, 1 - f.k / 0.15)) + ')'; ctx.fillRect(a.x, a.y, a.w, a.h);
+    var cx, cy, r;
+    if (f.area) { cx = R.wx(f.area.x); cy = R.wy(f.area.y); r = f.area.r * 1.2 + 10; }
+    else if (f.unit >= 0) { var fr = R.frameAt(v.run, v.t)[f.unit]; cx = R.wx(fr.x); cy = R.wy(fr.y); r = v.run.units[f.unit].radius * 1.5 + 34; }
+    if (cx != null) {
+      ctx.strokeStyle = C.amber; ctx.lineWidth = 10 + 4 * pulse;
+      ctx.beginPath(); ctx.arc(cx, cy, r + 8 * pulse, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+    var size = fitFont(ctx, f.caption, 64, 36, a.w - 200, '900'), w = Math.min(a.w - 60, ctx.measureText(f.caption).width + 160);
+    var top = cy == null || cy > a.y + a.h * 0.45;   // caption away from the thing it points at
+    var x = a.x + a.w / 2 - w / 2, y = top ? a.y + 22 : a.y + a.h - 122;
+    rr(ctx, x, y, w, 100, 18); ctx.fillStyle = 'rgba(8,9,12,0.92)'; ctx.fill(); ctx.strokeStyle = C.amber; ctx.lineWidth = 5; ctx.stroke();
+    ctx.fillStyle = C.amber; ctx.fillRect(x + 34, y + 30, 12, 40); ctx.fillRect(x + 54, y + 30, 12, 40);
+    text(ctx, f.caption, x + w / 2 + 30, y + 52, size, C.white, 'center', SANS, '900');
+  }
+
+  // ---------- result card: BEFORE x/5 -> NOW y/5, the why, booth stat, coach badge, confetti ----------
+  function confetti(ctx, k) {
+    for (var i = 0; i < 150; i++) {
+      var h1 = (i * 2654435761 >>> 0) / 4294967296, h2 = ((i + 7) * 40503 % 1000) / 1000, h3 = ((i * 97 + 13) % 89) / 89;
+      var start = h3 * 0.5, tt = k - start; if (tt < 0) continue;
+      var x = h1 * W + Math.sin(tt * (2 + h2 * 3) + i) * 40, y = -30 + tt * (300 + h2 * 380);
+      if (y > H + 30) continue;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(tt * (3 + h1 * 6) + i);
+      ctx.fillStyle = SKY[i % SKY.length]; ctx.globalAlpha = 0.95;
+      if (i % 3 === 0) { ctx.beginPath(); ctx.arc(0, 0, 7 + h2 * 5, 0, Math.PI * 2); ctx.fill(); }
+      else ctx.fillRect(-9 - h2 * 6, -5, 18 + h2 * 12, 10);
+      ctx.restore();
+    }
+  }
+  function drawCard(ctx, c, now) {
+    var k = c.k, inK = Math.min(1, k / 0.25);
+    ctx.save(); ctx.fillStyle = 'rgba(4,10,8,' + (0.7 * inK) + ')'; ctx.fillRect(0, 0, W, H); ctx.restore();
+    confetti(ctx, k);   // behind the card, so the numbers stay clean from 3 m
+    if (k < 0.2) { ctx.save(); ctx.globalAlpha = 0.45 * (1 - k / 0.2); ctx.fillStyle = C.green; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+    var cw = 1380, ch = 720, cx = W / 2 - cw / 2, cy = 170, s = 0.9 + 0.1 * inK;
+    ctx.save(); ctx.globalAlpha = inK;
+    ctx.translate(W / 2, cy + ch / 2); ctx.scale(s, s); ctx.translate(-W / 2, -(cy + ch / 2));
+    rr(ctx, cx, cy, cw, ch, 30); ctx.fillStyle = '#10261a'; ctx.fill(); ctx.strokeStyle = C.green; ctx.lineWidth = 8; ctx.stroke();
+    rr(ctx, cx, cy, cw, 150, 30); ctx.fillStyle = '#1a6e3a'; ctx.fill(); ctx.fillRect(cx, cy + 120, cw, 30);
+    outlined(ctx, '✔ BUILD PASSED', W / 2, cy + 78, 96, C.white, '900', MONO);
+    // BEFORE -> NOW, the payoff in two numbers
+    var row = cy + 300, pop = Math.min(1, Math.max(0, (k - 0.35) / 0.2));
+    text(ctx, 'BEFORE', W / 2 - 360, row - 100, 40, '#ffb3ba', 'center', MONO, '800');
+    outlined(ctx, c.before + '/5', W / 2 - 360, row, 150, C.red, '900', MONO);
+    text(ctx, 'alive', W / 2 - 360, row + 96, 36, '#ffb3ba', 'center', SANS, '700');
+    outlined(ctx, '→', W / 2, row, 130, C.white, '900');
+    text(ctx, 'NOW', W / 2 + 360, row - 100, 40, '#b8ffd0', 'center', MONO, '800');
+    ctx.save(); ctx.translate(W / 2 + 360, row); var ps = 0.6 + 0.4 * pop + 0.12 * Math.sin(pop * Math.PI); ctx.scale(ps, ps);
+    ctx.globalAlpha = inK * pop; outlined(ctx, c.now + '/5', 0, 0, 150, C.green, '900', MONO); ctx.restore();
+    text(ctx, 'alive', W / 2 + 360, row + 96, 36, '#b8ffd0', 'center', SANS, '700');
+    if (c.why) { var ws = fitFont(ctx, c.why, 44, 28, cw - 100, '700'); text(ctx, c.why, W / 2, cy + 490, ws, C.white, 'center', SANS, '700'); }
+    // booth proof and the coach's call
+    var fy = cy + 590;
+    if (c.coach && c.coach.matched) {
+      var label = '★ Matched the coach\'s call', bw = 640;
+      rr(ctx, W / 2 - bw / 2, fy - 36, bw, 72, 36); ctx.fillStyle = C.amber; ctx.fill();
+      text(ctx, label, W / 2, fy + 2, 40, '#2a1d00', 'center', SANS, '900');
+    } else if (c.coach) {
+      text(ctx, 'Coach\'s call: ' + c.coach.call, W / 2, fy, 34, '#ffe29a', 'center', SANS, '800');
+    }
+    // booth proof needs a few players before a percentage means anything
+    var runs = c.runs === 1 ? 'FIRST RUN!' : c.runs + ' runs';
+    var proof = !c.stat ? '' : (c.stat.plays >= 3 ? c.stat.pct + '% of the booth found this fix on the first run'
+      : 'You are player #' + c.stat.plays + ' to fix this one here');
+    text(ctx, runs + (proof ? '  ·  ' + proof : ''), W / 2, cy + 670, 34, c.runs === 1 ? C.amber : '#cfe9d8', 'center', SANS, '800');
+    ctx.restore();
+    if (c.skip) text(ctx, 'tap to continue', W / 2, cy + ch + 70, 30, 'rgba(255,255,255,0.7)', 'center', SANS, '700');
+  }
+
+  // ---------- attract title: the bot's fight plays underneath, title and best runs on the right ----------
+  function drawTitle(ctx, v) {
+    var p = L.watches, pulse = 0.5 + 0.5 * Math.sin(v.now * 4);
+    if (!v.attract) { ctx.fillStyle = 'rgba(16,17,19,0.85)'; ctx.fillRect(0, 0, W, H); }
+    rr(ctx, p.x - 8, p.y - 8, p.w + 16, p.h + 220, 20); ctx.fillStyle = 'rgba(14,15,18,0.97)'; ctx.fill();
+    ctx.strokeStyle = C.amber; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = C.amber; R.diamond(ctx, p.x + p.w / 2, p.y + 60, 34); ctx.fill();
+    text(ctx, 'BREAKPOINT', p.x + p.w / 2, p.y + 140, 58, C.text, 'center', MONO, '800');
+    text(ctx, 'Debug the throw', p.x + p.w / 2, p.y + 196, 36, C.blue, 'center', SANS, '700');
+    var y = p.y + 262;
+    text(ctx, '✖', p.x + 90, y, 50, C.red, 'center', SANS, '900');
+    text(ctx, '→', p.x + 140, y, 40, C.muted, 'center', SANS, '700');
+    ctx.fillStyle = C.amber; R.diamond(ctx, p.x + p.w / 2, y, 24); ctx.fill();
+    text(ctx, '→', p.x + p.w - 140, y, 40, C.muted, 'center', SANS, '700');
+    text(ctx, '✔', p.x + p.w - 90, y, 50, C.green, 'center', SANS, '900');
+    text(ctx, 'Fix a lost fight by', p.x + p.w / 2, y + 60, 28, C.muted, 'center', SANS, '700');
+    text(ctx, 'changing ONE call.', p.x + p.w / 2, y + 96, 28, C.muted, 'center', SANS, '700');
+    text(ctx, 'FEWEST RUNS', p.x + p.w / 2, y + 160, 30, C.amber, 'center', MONO, '800');
+    var top = v.top || [];
+    if (!top.length) text(ctx, 'be the first', p.x + p.w / 2, y + 210, 30, C.muted, 'center', SANS, '700');
+    top.forEach(function (s, i) {
+      var ry = y + 206 + i * 46;
+      text(ctx, (i + 1) + '. ' + s.initials, p.x + 34, ry, 32, C.text, 'left', MONO, '800');
+      text(ctx, '▶' + s.runs + '  ' + clock(s.time), p.x + p.w - 30, ry, 28, C.muted, 'right', MONO, '700');
+    });
+    var b = { x: p.x, y: 868, w: p.w, h: 172 };
+    ctx.save(); ctx.globalAlpha = 0.4 + 0.4 * pulse; rr(ctx, b.x - 10, b.y - 10, b.w + 20, b.h + 20, 30); ctx.fillStyle = C.green; ctx.fill(); ctx.restore();
+    rr(ctx, b.x, b.y, b.w, b.h, 24); ctx.fillStyle = '#62f08f'; ctx.fill();
+    text(ctx, '▶ PLAY', b.x + b.w / 2, b.y + 64, 72, '#0c2a16', 'center', MONO, '800');
+    text(ctx, 'tap anywhere', b.x + b.w / 2, b.y + 128, 30, '#0c2a16', 'center', SANS, '700');
+    if (v.attract) {   // in the top bar, so it never covers the fight or the tiles
+      rr(ctx, 1250, 14, 230, 46, 23); ctx.fillStyle = C.blue; ctx.fill();
+      text(ctx, '▶ DEMO', 1365, 38, 28, '#04121c', 'center', MONO, '800');
+    }
+  }
+
+  // ---------- results, initials, leaderboard ----------
+  var boardBtn = { x: W / 2 - 540, y: 900, w: 520, h: 120, label: 'LEADERBOARD' };
+  var againBtn = { x: W / 2 + 20, y: 900, w: 520, h: 120, label: '↺  AGAIN' };
+  var boardAgainBtn = { x: W / 2 - 260, y: 920, w: 520, h: 120, label: '↺  AGAIN' };
+  function initialsButtons() {
+    var out = [];
+    for (var i = 0; i < 3; i++) {
+      var cx = W / 2 + (i - 1) * 210;
+      out.push({ id: 'up', slot: i, x: cx - 85, y: 520, w: 170, h: 80 });
+      out.push({ id: 'down', slot: i, x: cx - 85, y: 800, w: 170, h: 80 });
+    }
+    out.push({ id: 'done', x: W / 2 - 220, y: 920, w: 440, h: 120, label: 'DONE ✔' });
+    return out;
+  }
+  function triangle(ctx, b, up) {
+    ctx.fillStyle = C.panel2; rr(ctx, b.x, b.y, b.w, b.h, 16); ctx.fill();
+    var mx = b.x + b.w / 2, my = b.y + b.h / 2, d = up ? -1 : 1;
+    ctx.fillStyle = C.text; ctx.beginPath(); ctx.moveTo(mx - 30, my - d * 16); ctx.lineTo(mx + 30, my - d * 16); ctx.lineTo(mx, my + d * 18); ctx.closePath(); ctx.fill();
+  }
+  function drawResults(ctx, v) {
+    var r = v.results;
+    ctx.fillStyle = '#121316'; ctx.fillRect(0, 0, W, H);
+    if (v.board) { drawBoard(ctx, v); return; }
+    text(ctx, r.fixed === r.total ? '✔ ALL TESTS PASS' : r.fixed + ' / ' + r.total + ' FIXED', W / 2, 120, 100, r.fixed === r.total ? C.green : C.amber, 'center', MONO, '800');
+    var cols = [['⏱', clock(r.time)], ['▶ runs', String(r.runs)], ['◆ fights', r.fixed + '/' + r.total]];
+    cols.forEach(function (c, i) {
+      var x = W / 2 + (i - 1) * 420;
+      rr(ctx, x - 180, 210, 360, 220, 24); ctx.fillStyle = C.panel2; ctx.fill();
+      text(ctx, c[0], x, 262, 44, i === 1 ? C.green : (i === 2 ? C.amber : C.text), 'center', SANS, '800');
+      text(ctx, c[1], x, 360, 96, C.text, 'center', MONO, '800');
+    });
+    if (r.entry) {
+      text(ctx, 'TOP 10! You are #' + r.entry.rank + '. Enter your initials', W / 2, 475, 44, C.amber, 'center', SANS, '800');
+      initialsButtons().forEach(function (b) {
+        if (b.id === 'done') { button(ctx, { x: b.x, y: b.y, w: b.w, h: b.h, label: b.label }, C.green, '#0c2a16', 56); return; }
+        triangle(ctx, b, b.id === 'up');
+        if (b.id === 'up') {
+          var lx = b.x - 5, ly = 610, on = r.entry.slot === b.slot;
+          rr(ctx, lx, ly, 180, 180, 20); ctx.fillStyle = '#1c1f24'; ctx.fill();
+          ctx.strokeStyle = on ? C.amber : C.line; ctx.lineWidth = on ? 6 : 3; ctx.stroke();
+          text(ctx, r.entry.text[b.slot], lx + 90, ly + 96, 130, C.text, 'center', MONO, '800');
+        }
+      });
+    } else {
+      text(ctx, 'Not in the top 10 this time. Fewer runs wins.', W / 2, 560, 44, C.muted, 'center', SANS, '700');
+      button(ctx, boardBtn, C.panel2, C.text, 52);
+      button(ctx, againBtn, C.green, '#0c2a16', 56);
+    }
+  }
+  function drawBoard(ctx, v) {
+    var b = v.board;
+    text(ctx, 'LEADERBOARD', W / 2, 100, 96, C.amber, 'center', MONO, '800');
+    text(ctx, 'fewest runs, then fastest · ' + b.fights + '-fight sessions', W / 2, 172, 34, C.muted, 'center', SANS, '700');
+    if (!b.list.length) text(ctx, 'No scores yet', W / 2, 480, 56, C.muted, 'center', SANS, '700');
+    b.list.forEach(function (s, i) {
+      var y = 240 + i * 64, me = s.id === b.highlight;
+      rr(ctx, W / 2 - 560, y, 1120, 56, 12); ctx.fillStyle = me ? 'rgba(255,197,66,0.25)' : (i % 2 ? '#191b1f' : '#1e2025'); ctx.fill();
+      if (me) { ctx.strokeStyle = C.amber; ctx.lineWidth = 4; ctx.stroke(); }
+      text(ctx, '#' + (i + 1), W / 2 - 520, y + 30, 38, i < 3 ? C.amber : C.muted, 'left', MONO, '800');
+      text(ctx, s.initials, W / 2 - 330, y + 30, 42, C.text, 'left', MONO, '800');
+      text(ctx, '▶ ' + s.runs + (s.runs === 1 ? ' run' : ' runs'), W / 2 + 80, y + 30, 38, C.green, 'left', MONO, '700');
+      text(ctx, '⏱ ' + clock(s.time), W / 2 + 520, y + 30, 38, C.text, 'right', MONO, '700');
+    });
+    button(ctx, boardAgainBtn, C.green, '#0c2a16', 56);
+  }
+
+  // ---------- operator panel ----------
+  var OP = { x: 210, y: 70, w: 1500, h: 940 };
+  function opButtons(op) {
+    if (!op) return [];
+    var out = [{ id: 'close', x: OP.x + OP.w - 220, y: OP.y + 24, w: 190, h: 80, label: 'CLOSE' }];
+    if (op.stage === 'pin') {
+      var keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clr', '0', 'ok'];
+      keys.forEach(function (kk, i) {
+        var col = i % 3, row = Math.floor(i / 3);
+        out.push({ id: /^\d$/.test(kk) ? 'k' + kk : kk, x: W / 2 - 255 + col * 175, y: 380 + row * 135, w: 160, h: 120,
+          label: kk === 'clr' ? 'CLR' : (kk === 'ok' ? 'OK' : kk) });
+      });
+      return out;
+    }
+    [1, 2, 3].forEach(function (n) {
+      out.push({ id: 'n' + n, x: OP.x + 520 + (n - 1) * 150, y: OP.y + 140, w: 130, h: 80, label: String(n), on: op.sessionFights === n });
+    });
+    op.fights.forEach(function (f, fi) {
+      var y = OP.y + 290 + fi * 150;
+      out.push({ id: 'coach|' + f.id + '|none', x: OP.x + 40, y: y + 46, w: 180, h: 80, label: 'None', on: !f.pick });
+      f.wins.forEach(function (w, wi) {
+        out.push({ id: 'coach|' + f.id + '|' + w.key, x: OP.x + 240 + wi * 600, y: y + 46, w: 580, h: 80, label: w.call, on: f.pick === w.key });
+      });
+    });
+    out.push({ id: 'clearBoard', x: OP.x + 40, y: OP.y + OP.h - 120, w: 440, h: 86, label: 'Clear leaderboard' });
+    out.push({ id: 'clearStats', x: OP.x + 500, y: OP.y + OP.h - 120, w: 440, h: 86, label: 'Clear booth stats' });
+    return out;
+  }
+  function drawOperator(ctx, op, now) {
+    ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillRect(0, 0, W, H);
+    rr(ctx, OP.x, OP.y, OP.w, OP.h, 24); ctx.fillStyle = '#1b1d21'; ctx.fill(); ctx.strokeStyle = C.amber; ctx.lineWidth = 4; ctx.stroke();
+    text(ctx, 'OPERATOR', OP.x + 40, OP.y + 64, 56, C.amber, 'left', MONO, '800');
+    if (op.stage === 'pin') {
+      text(ctx, op.bad ? 'Wrong PIN, try again' : 'Enter PIN', W / 2, 230, 48, op.bad ? C.red : C.text, 'center', SANS, '800');
+      text(ctx, op.entry ? op.entry.replace(/./g, '● ') : '_ _ _ _', W / 2, 310, 56, C.text, 'center', MONO, '800');
+    } else {
+      text(ctx, 'Fights per session', OP.x + 40, OP.y + 180, 38, C.text, 'left', SANS, '800');
+      text(ctx, 'COACH\'S CALL per fight (the badge shows when a player\'s fix matches)', OP.x + 40, OP.y + 260, 30, C.muted, 'left', SANS, '700');
+      op.fights.forEach(function (f, fi) {
+        text(ctx, f.id.replace('-', '_') + '  ' + f.name, OP.x + 40, OP.y + 310 + fi * 150, 32, C.text, 'left', MONO, '800');
+      });
+      if (op.note) text(ctx, op.note, OP.x + OP.w - 40, OP.y + OP.h - 77, 30, C.amber, 'right', SANS, '800');
+    }
+    opButtons(op).forEach(function (b) {
+      rr(ctx, b.x, b.y, b.w, b.h, 14);
+      ctx.fillStyle = b.on ? C.amber : (b.id === 'close' ? '#3a3d42' : C.panel2); ctx.fill();
+      var size = b.label.length > 18 ? 28 : (b.h >= 110 ? 52 : 34);
+      text(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2 + 2, size, b.on ? '#241a00' : C.text, 'center', b.label.length > 18 ? SANS : MONO, '800');
+    });
+    text(ctx, 'Opens with Shift+O, or 5 quick taps on the logo.', OP.x + OP.w / 2, OP.y + OP.h + 36, 26, C.muted, 'center', SANS, '700');
+  }
+
+  var api = { drawCall: drawCall, drawFreeze: drawFreeze, drawCard: drawCard, drawTitle: drawTitle, drawResults: drawResults,
+    drawOperator: drawOperator, initialsButtons: initialsButtons, opButtons: opButtons, boardBtn: boardBtn, againBtn: againBtn,
+    boardAgainBtn: boardAgainBtn };
+  BP.screens = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* BREAKPOINT - game flow: attract (a bot fixes a fight) -> fight plays -> crash banner -> debugger pause ->
+ * pick one change -> RUN: THE CALL flashes -> 2x replay, slow-mo at the change, freeze on the moment it
+ * paid off -> result card (BEFORE x/5 -> NOW y/5) or Tests failed + reason + rewind -> results, initials,
+ * leaderboard. A session is 1-3 fights (operator setting). All time comes in through update(dtSeconds). */
+(function (root) {
+  'use strict';
+  var BP = root.BP = root.BP || {};
+  var sim = BP.sim, solver = BP.solver, R = BP.render;
+
+  var T = { crash: 1.9, call: 1.15, passed: 5.6, passedSkip: 1.4, failed: 2.8, failedSkip: 0.8, rewind: 0.6,
+    freeze: 0.6, idleReset: 60, resultsReset: 40 };
+  var MASH_TAPS = 8;   // taps without a Run before the next breakpoint lights up as a hint
+  var REPLAY_SPEED = 2, SLOWMO_SPEED = 0.35, SLOWMO_BEFORE = 0.3, SLOWMO_AFTER = 1.6;
+  var ROLE_NAME = { tank: 'Tank', fighter: 'Fighter', marksman: 'Marksman', mage: 'Mage', support: 'Healer' };
+  var LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  function callText(d, o) { return o.call || (d.label + ' ' + o.label).toUpperCase(); }
+
+  // The moment a winning change paid off, compared with the losing timeline: an enemy down sooner, one of
+  // ours still standing where they died before, or a blast that hit fewer of us. Earliest one after the edit.
+  function momentOf(base, cur, after) {
+    var best = null;
+    function consider(t, caption, unit, area) { if (t > after && (!best || t < best.t)) best = { t: t, caption: caption, unit: unit, area: area || null }; }
+    function hits(run, t) {
+      return run.events.filter(function (e) { return e.type === 'blast-hit' && Math.abs(e.t - t) < 1e-6 && run.units[e.to].team === 'blue'; }).length;
+    }
+    cur.events.forEach(function (e) {
+      if (e.type !== 'blast') return;
+      base.events.forEach(function (b) {
+        if (b.type !== 'blast' || b.from !== e.from || Math.abs(b.t - e.t) > 0.05) return;
+        var hb = hits(base, b.t), hc = hits(cur, e.t);
+        if (hb >= 2 && hc < hb) consider(e.t, 'Blast dodged: it hit ' + hc + ' of us, not ' + hb, -1, { x: e.x, y: e.y, r: e.r });
+      });
+    });
+    cur.units.forEach(function (u, k) {
+      var bd = base.units[k].deathT, cd = u.deathT, name = ROLE_NAME[u.role];
+      if (u.team === 'red' && cd >= 0 && (bd < 0 || cd < bd - 0.05)) consider(cd, 'Their ' + name + ' down at ' + cd.toFixed(1) + 's', k);
+      if (u.team === 'blue' && bd >= 0 && (cd < 0 || cd > bd + 0.3)) consider(bd, 'Our ' + name + ' still alive at ' + bd.toFixed(1) + 's', k);
+    });
+    return best;
+  }
+
+  function createGame(opts) {
+    opts = opts || {};
+    var allFights = opts.fights || BP.fights || [];
+    var audio = opts.audio || null, demo = !!opts.demo;
+    var booth = demo ? null : (opts.booth || (BP.booth ? BP.booth.createBooth(opts.store) : null));
+    var g = {
+      screen: 'title', state: 'title', now: 0, idle: 0, demo: demo, booth: booth,
+      session: null, fc: null, tilesFor: -1, tilesPanel: null, stateT: 0, dragging: false,
+      attract: null, bot: null, botPointer: null, entry: null, lastScore: null, op: null, cornerTaps: []
+    };
+
+    function sfx(name) { if (audio && !demo) try { audio.play(name); } catch (e) { /* sound is optional */ } }
+
+    function unitIndex(run, id) { for (var k = 0; k < run.units.length; k++) if (run.units[k].id === id) return k; return -1; }
+    function highlightFor(fc, d) {
+      if (!d) return [];
+      if (d.units) return d.units.map(function (id) { return unitIndex(fc.base, id); }).filter(function (k) { return k >= 0; });
+      if (d.unit === 'blue' || d.unit === 'red') return fc.base.units.filter(function (u) { return u.team === d.unit; }).map(function (u) { return u.i; });
+      var k = unitIndex(fc.base, d.unit); return k >= 0 ? [k] : [];
+    }
+    function sessionLength() {
+      var n = opts.sessionFights || (booth ? booth.sessionFights() : allFights.length);
+      return Math.max(1, Math.min(allFights.length, n));
+    }
+
+    function startSession() {
+      g.attract = null; g.bot = null; g.entry = null; g.lastScore = null;
+      g.session = { index: 0, runs: 0, time: 0, fixed: 0, perFight: [], fights: allFights.slice(0, sessionLength()) };
+      startFight(0); sfx('start');
+    }
+
+    function startFight(i) {
+      var fight = g.session.fights[i];
+      var base = sim.run(fight, {}), sol = solver.solve(fight);
+      g.fc = { fight: fight, base: base, sol: sol, edit: null, tried: {}, cur: null, t: 0,
+        failedRuns: 0, runs: 0, tapped: false, rewindFrom: 0, lastEdit: null, lastFailed: -1, taps: 0, mashHint: false,
+        moment: null, momentDone: false, freezeT: 0, card: null, coachKey: booth ? booth.coachPick(fight.id, sol.wins) : null };
+      g.session.index = i;
+      g.tilesFor = -1; g.botPointer = null;
+      setState('intro');
+    }
+
+    function setState(s) {
+      g.state = s; g.stateT = 0;
+      g.screen = s === 'title' || s === 'results' || s === 'board' ? s : 'play';
+    }
+
+    function editKey(e) { return e.decision + ':' + e.option; }
+    function triedOpt(fc, d, oi) { return !!fc.tried[d.id + ':' + oi]; }
+    function untried(fc, di) {
+      var d = fc.fight.decisions[di];
+      return d.options.some(function (o, oi) { return oi !== (d.default || 0) && !triedOpt(fc, d, oi); });
+    }
+    // Where the guidance points: the hinted fix once hints are on; else the breakpoint that just failed while it
+    // still has untried options; else the next breakpoint with untried changes.
+    function hintDecision(fc) {
+      return (fc.failedRuns >= 2 || fc.mashHint) && fc.sol.wins.length ? fc.sol.wins[0].decisionIndex : -1;
+    }
+    function guideDecision(fc) {
+      var h = hintDecision(fc); if (h >= 0) return h;
+      if (fc.lastFailed >= 0 && untried(fc, fc.lastFailed)) return fc.lastFailed;
+      var n = fc.fight.decisions.length, start = fc.lastFailed >= 0 ? fc.lastFailed + 1 : 0;
+      for (var k = 0; k < n; k++) { var i = (start + k) % n; if (untried(fc, i)) return i; }
+      return 0;
+    }
+    // Pausing shows the board at the guided breakpoint's moment, not the end state.
+    function enterDebug() {
+      var fc = g.fc; fc.cur = null; fc.t = fc.fight.decisions[guideDecision(fc)].at; fc.taps = 0; g.tilesFor = -1;
+      setState('debug');
+    }
+
+    function openTiles(di) {
+      var fc = g.fc, d = fc.fight.decisions[di];
+      g.tilesFor = di; fc.tapped = true; fc.t = d.at; sfx('tap');
+      var fr = R.frameAt(fc.base, fc.t), told = [];
+      (fc.fight.tells || []).forEach(function (tl) {
+        var k = unitIndex(fc.base, tl.unit); if (k < 0) return;
+        told.push(k); if (fr[k].target >= 0) told.push(fr[k].target);
+      });
+      g.tilesPanel = R.tilePanel(fr, fc.base.units, d.options.length, highlightFor(fc, d), told);
+    }
+
+    function chooseOption(di, oi) {
+      var fc = g.fc, d = fc.fight.decisions[di];
+      if (oi !== (d.default || 0) && triedOpt(fc, d, oi)) { sfx('fail'); return; }   // already failed: no re-runs
+      if (oi === (d.default || 0)) { if (fc.edit && fc.edit.decision === d.id) fc.edit = null; }
+      else fc.edit = { decision: d.id, decisionIndex: di, option: oi, at: d.at };   // only ONE change at a time
+      g.tilesFor = -1; sfx('pick');
+    }
+
+    function run() {
+      var fc = g.fc; if (!fc.edit || g.state !== 'debug') return;
+      var e = {}; e[fc.edit.decision] = fc.edit.option;
+      fc.cur = sim.run(fc.fight, e);
+      fc.t = 0; fc.runs++; g.session.runs++; fc.taps = 0;
+      fc.tried[editKey(fc.edit)] = true; fc.lastEdit = fc.edit;
+      fc.moment = fc.cur.winner === 'blue' ? momentOf(fc.base, fc.cur, fc.edit.at) : null;
+      fc.momentDone = false; fc.freezeT = 0;
+      g.tilesFor = -1;
+      setState('call'); sfx('call');
+    }
+
+    function rewind() {
+      if (g.state !== 'debug') return;
+      g.fc.cur = null; g.fc.t = 0; g.tilesFor = -1; setState('intro'); g.fc.replayingBase = true; sfx('pick');
+    }
+
+    function passed() {
+      var fc = g.fc, d = fc.fight.decisions[fc.edit.decisionIndex], o = d.options[fc.edit.option], key = editKey(fc.edit);
+      var stat = booth ? booth.recordFight(fc.fight.id, fc.runs, key) : null;
+      var coach = null;
+      if (fc.coachKey) {
+        var parts = fc.coachKey.split(':'), cd = fc.fight.decisions.filter(function (x) { return x.id === parts[0]; })[0];
+        var co = cd && cd.options[+parts[1]];
+        if (co) coach = { call: callText(cd, co), matched: fc.coachKey === key };
+      }
+      fc.card = { before: fc.base.margin.blueAlive, now: fc.cur.margin.blueAlive, why: o.why || null,
+        runs: fc.runs, stat: stat && stat.plays ? stat : null, coach: coach };
+      setState('passed'); sfx('cheer');
+    }
+
+    function finishFight() {
+      var fc = g.fc;
+      g.session.perFight.push({ id: fc.fight.id, runs: fc.runs, fixed: true, edit: fc.edit ? editKey(fc.edit) : null });
+      g.session.fixed++;
+      if (g.session.index + 1 < g.session.fights.length) { startFight(g.session.index + 1); return; }
+      if (demo) { startSession(); return; }
+      var s = g.session, rank = booth ? booth.rankFor(s.runs, s.time, s.fights.length) : 0;
+      g.entry = rank ? { letters: [0, 0, 0], slot: 0, rank: rank } : null;
+      setState('results');
+    }
+
+    function speedNow(fc) {
+      if (g.state !== 'replay' || !fc.edit) return 1;
+      var at = fc.edit.at;
+      return fc.t >= at - SLOWMO_BEFORE && fc.t <= at + SLOWMO_AFTER ? SLOWMO_SPEED : REPLAY_SPEED;
+    }
+
+    // ---------- attract: a bot fixes fights on a loop behind the title ----------
+    function attractStep(dt) {
+      if (!g.attract) {
+        g.attract = createGame({ fights: allFights, demo: true, sessionFights: allFights.length });
+        g.attract.startSession(); g.bot = { t: 0, step: 0 };
+      }
+      var dm = g.attract, b = g.bot;
+      dm.update(dt); dm.idle = 0;
+      if (dm.state !== 'debug') { b.t = 0; b.step = 0; dm.botPointer = null; return; }
+      b.t += dt;
+      var w = dm.fc.sol.wins[0], dd = dm.fc.fight.decisions[w.decisionIndex];
+      if (b.step === 0) {
+        dm.botPointer = R.diamondPos(dd);
+        if (b.t > 1.3) { dm.tapBreakpoint(w.decisionIndex); b.step = 1; b.t = 0; }
+      } else if (b.step === 1) {
+        var r = R.tileRects(dd.options.length, dm.tilesPanel)[w.option];
+        dm.botPointer = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+        if (b.t > 1.1) { dm.tapTile(w.option); b.step = 2; b.t = 0; }
+      } else if (b.step === 2) {
+        dm.botPointer = { x: R.L.run.x + R.L.run.w / 2, y: R.L.run.y + 20 };
+        if (b.t > 0.9) { dm.tapRun(); b.step = 3; dm.botPointer = null; }
+      }
+    }
+
+    function update(dt) {
+      dt = Math.min(dt, 0.1);
+      g.now += dt;
+      if (g.op) return;   // the operator panel pauses the booth
+      g.stateT += dt; g.idle += dt;
+      var fc = g.fc;
+      if (g.state === 'title') { if (!demo) attractStep(dt); return; }
+      if (g.state === 'results' || g.state === 'board') { if (g.idle > T.resultsReset) reset(); return; }
+      if (g.state === 'debug') g.session.time += dt;
+      if (g.state === 'intro') {
+        fc.t += dt * (fc.replayingBase ? REPLAY_SPEED : 1);
+        if (fc.t >= fc.base.endT + 0.35) {
+          fc.t = fc.base.endT;
+          if (fc.replayingBase) enterDebug(); else { setState('crash'); sfx('crash'); }
+          fc.replayingBase = false;
+        }
+      } else if (g.state === 'crash') {
+        if (g.stateT >= T.crash) enterDebug();
+      } else if (g.state === 'debug') {
+        if (g.idle > T.idleReset) reset();
+      } else if (g.state === 'call') {
+        if (g.stateT >= T.call) setState('replay');
+      } else if (g.state === 'replay') {
+        if (fc.freezeT > 0) { fc.freezeT = Math.max(0, fc.freezeT - dt); return; }
+        var next = fc.t + dt * speedNow(fc);
+        if (fc.moment && !fc.momentDone && next >= fc.moment.t) {   // freeze on the moment it paid off
+          fc.t = fc.moment.t; fc.momentDone = true; fc.freezeT = T.freeze; sfx('freeze'); return;
+        }
+        fc.t = next;
+        if (fc.t >= fc.cur.endT + 0.35) {
+          fc.t = fc.cur.endT;
+          if (fc.cur.winner === 'blue') passed();
+          else { // a failed change is spent: clear it so Run cannot replay it
+            fc.failedRuns++; fc.rewindFrom = fc.t; fc.lastFailed = fc.edit.decisionIndex; fc.edit = null; fc.tapped = false;
+            setState('failed'); sfx('fail');
+          }
+        }
+      } else if (g.state === 'passed') {
+        if (g.stateT >= T.passed) finishFight();
+      } else if (g.state === 'failed') {
+        if (g.stateT >= T.failed) { // rewind animation back to the edited moment, then pause again
+          var k = Math.min(1, (g.stateT - T.failed) / T.rewind);
+          fc.t = fc.rewindFrom + (fc.lastEdit.at - fc.rewindFrom) * k;
+          if (k >= 1) enterDebug();
+        }
+      }
+    }
+
+    function hitDiamond(p) {
+      var fc = g.fc, best = -1, bestD = 70;
+      fc.fight.decisions.forEach(function (d, i) {
+        var q = R.diamondPos(d), dd = Math.abs(p.x - q.x) + Math.abs(p.y - q.y);
+        if (dd < bestD) { bestD = dd; best = i; }
+      });
+      return best;
+    }
+    function hitList(list, p) { for (var i = 0; i < list.length; i++) if (R.inRect(p, list[i])) return list[i]; return null; }
+
+    // ---------- initials, leaderboard ----------
+    function initials() { return g.entry.letters.map(function (k) { return LETTERS[k]; }).join(''); }
+    function saveInitials() {
+      if (!g.entry || !booth) return;
+      var s = g.session;
+      g.lastScore = booth.addScore(initials(), s.runs, s.time, s.fights.length);
+      g.entry = null; setState('board');
+    }
+    function entryButton(b) {
+      if (b.id === 'done') { saveInitials(); return; }
+      var e = g.entry; e.slot = b.slot;
+      e.letters[b.slot] = (e.letters[b.slot] + (b.id === 'up' ? 1 : LETTERS.length - 1)) % LETTERS.length;
+      sfx('tap');
+    }
+
+    // ---------- operator panel (Shift+O, or 5 quick taps on the top-left logo) ----------
+    function opData() {
+      if (!g.op) return null;
+      var fights = allFights.map(function (f) {
+        var sol = solver.solve(f), pick = booth ? booth.coachPick(f.id, sol.wins) : null;
+        return { id: f.id, name: f.name, pick: pick, wins: sol.wins.map(function (w) {
+          var d = f.decisions[w.decisionIndex]; return { key: w.decision + ':' + w.option, call: callText(d, d.options[w.option]) };
+        }) };
+      });
+      return { stage: g.op.stage, entry: g.op.entry, bad: g.op.bad, note: g.op.note,
+        sessionFights: booth ? booth.sessionFights() : sessionLength(), fights: fights };
+    }
+    function openOperator() { if (!g.op) { g.op = { stage: 'pin', entry: '', bad: false, note: '' }; g.dragging = false; } }
+    function opButton(id) {
+      var op = g.op;
+      if (id === 'close') { g.op = null; g.idle = 0; return; }
+      if (op.stage === 'pin') {
+        if (/^k\d$/.test(id)) { if (op.entry.length < 6) op.entry += id.slice(1); op.bad = false; }
+        else if (id === 'clr') op.entry = '';
+        else if (id === 'ok') {
+          if (booth && booth.checkPin(op.entry)) { op.stage = 'menu'; op.note = ''; }
+          else { op.bad = true; op.entry = ''; }
+        }
+        return;
+      }
+      if (!booth) return;
+      var m;
+      if ((m = /^n(\d)$/.exec(id))) { booth.setSessionFights(+m[1]); op.note = 'Next session: ' + m[1] + ' fight' + (m[1] === '1' ? '' : 's'); }
+      else if ((m = /^coach\|([^|]+)\|(.+)$/.exec(id))) { booth.setCoachPick(m[1], m[2] === 'none' ? null : m[2]); op.note = 'Coach\'s call saved'; }
+      else if (id === 'clearBoard' || id === 'clearStats') {
+        var what = id === 'clearBoard' ? 'leaderboard' : 'booth stats';
+        if (op.confirm === id) { booth[id](); op.note = 'Cleared the ' + what; op.confirm = null; }
+        else { op.confirm = id; op.note = 'Tap again to clear the ' + what; }
+        return;
+      }
+      op.confirm = null;
+    }
+    function key(k, shift) {
+      g.idle = 0;
+      if ((k === 'O' || k === 'o') && shift) { openOperator(); return; }
+      if (g.op) {
+        if (k === 'Escape') opButton('close');
+        else if (g.op.stage === 'pin' && /^\d$/.test(k)) opButton('k' + k);
+        else if (g.op.stage === 'pin' && k === 'Backspace') g.op.entry = g.op.entry.slice(0, -1);
+        else if (g.op.stage === 'pin' && k === 'Enter') opButton('ok');
+        return;
+      }
+      if (k === 'Escape') { reset(); return; }
+      if (g.state === 'results' && g.entry) {
+        var e = g.entry;
+        if (/^[a-zA-Z]$/.test(k)) { e.letters[e.slot] = LETTERS.indexOf(k.toUpperCase()); e.slot = Math.min(2, e.slot + 1); }
+        else if (k === 'Backspace') e.slot = Math.max(0, e.slot - 1);
+        else if (k === 'Enter') saveInitials();
+      }
+    }
+
+    function pointerDown(p) {
+      g.idle = 0;
+      if (audio && audio.unlock) audio.unlock();
+      if (g.op) { var ob = hitList(BP.screens.opButtons(opData()), p); if (ob) opButton(ob.id); return; }
+      if (p.x < 180 && p.y < 76) {   // hidden operator gesture: 5 taps on the logo within 3 s
+        g.cornerTaps = g.cornerTaps.filter(function (t) { return g.now - t < 3; }); g.cornerTaps.push(g.now);
+        if (g.cornerTaps.length >= 5) { g.cornerTaps = []; openOperator(); return; }
+      }
+      if (g.state === 'title') { startSession(); return; }   // any tap starts: booth players do not aim
+      if (g.state === 'results') {
+        if (g.entry) { var eb = hitList(BP.screens.initialsButtons(), p); if (eb) entryButton(eb); return; }
+        if (R.inRect(p, BP.screens.boardBtn)) setState('board');
+        else if (R.inRect(p, BP.screens.againBtn)) reset();
+        return;
+      }
+      if (g.state === 'board') { if (R.inRect(p, BP.screens.boardAgainBtn)) reset(); return; }
+      var fc = g.fc;
+      if (g.state === 'crash') { enterDebug(); return; }
+      if (g.state === 'passed') { if (g.stateT > T.passedSkip) finishFight(); return; }
+      if (g.state === 'failed') { if (g.stateT > T.failedSkip && g.stateT < T.failed) g.stateT = T.failed; return; }
+      if (g.state !== 'debug') return;
+      if (++fc.taps >= MASH_TAPS && !fc.mashHint) { fc.mashHint = true; fc.tapped = false; }
+      if (g.tilesFor >= 0) {
+        var d = fc.fight.decisions[g.tilesFor], rects = R.tileRects(d.options.length, g.tilesPanel);
+        for (var i = 0; i < rects.length; i++) if (R.inRect(p, rects[i])) { chooseOption(g.tilesFor, i); return; }
+      }
+      var di = hitDiamond(p);
+      if (di >= 0) { openTiles(di); return; }
+      if (R.inRect(p, R.L.run)) { run(); return; }
+      if (R.inRect(p, R.L.rewind)) { rewind(); return; }
+      var tr = R.L.track;
+      if (p.y >= R.L.gutter.y && p.y <= tr.y + tr.h + 40 && p.x >= tr.x - 20 && p.x <= tr.x + tr.w + 20) {
+        g.dragging = true; g.tilesFor = -1; fc.t = Math.min(fc.base.endT, R.tFromX(p.x)); return;
+      }
+      g.tilesFor = -1;
+    }
+    function pointerMove(p) { if (g.dragging && g.state === 'debug' && !g.op) { g.idle = 0; g.fc.t = Math.min(g.fc.base.endT, R.tFromX(p.x)); } }
+    function pointerUp() { g.dragging = false; }
+
+    function reset() {
+      g.session = null; g.fc = null; g.tilesFor = -1; g.idle = 0; g.dragging = false; g.entry = null;
+      g.attract = null; g.bot = null; setState('title');
+    }
+
+    // Build the plain view object the renderer draws.
+    function playView() {
+      var v = { now: g.now, screen: g.screen };
+      var fc = g.fc, d = fc.fight.decisions;
+      v.fight = fc.fight;
+      v.session = { time: g.session.time, runs: g.session.runs, fixed: g.session.fixed, total: g.session.fights.length,
+        index: g.session.index, clock: g.state === 'debug' };
+      v.run = fc.cur || fc.base; v.t = fc.t;
+      var debugging = g.state === 'debug';
+      var hint = hintDecision(fc), guide = guideDecision(fc);
+      var passedNow = g.state === 'passed';
+      v.breakpoints = d.map(function (dd, i) {
+        var failed = 0;
+        dd.options.forEach(function (o, oi) { if (oi !== (dd.default || 0) && triedOpt(fc, dd, oi) && !(passedNow && fc.edit && fc.edit.decision === dd.id && fc.edit.option === oi)) failed++; });
+        var mine = !!(fc.edit && fc.edit.decision === dd.id);
+        return { decision: dd, index: i, glow: debugging && (g.tilesFor >= 0 ? g.tilesFor === i : ((!fc.edit && guide === i) || hint === i)),
+          hint: hint === i, pending: mine && !passedNow, passed: mine && passedNow, failed: failed, exhausted: !untried(fc, i) };
+      });
+      if (g.state === 'call' || g.state === 'replay' || g.state === 'passed' || g.state === 'failed') {
+        v.oldEnd = fc.base.endT;   // the only trace of the old timeline: where it crashed
+        v.trackColor = g.state === 'passed' ? R.C.greenDark : '#1f4f6e';
+        var slow = g.state === 'replay' && speedNow(fc) === SLOWMO_SPEED && !fc.freezeT;
+        v.speedLabel = g.state === 'replay' && !fc.freezeT ? (slow ? 'SLOW-MO' : '▶▶ 2x') : null; v.slowmo = slow || !!fc.freezeT;
+        if (slow) v.highlight = highlightFor(fc, d[fc.edit ? fc.edit.decisionIndex : fc.lastEdit.decisionIndex]);
+      }
+      if (g.state === 'call') {
+        var ce = fc.lastEdit, cd = d[ce.decisionIndex];
+        v.call = { text: callText(cd, cd.options[ce.option]), k: g.stateT, dur: T.call };
+      }
+      if (g.state === 'replay' && fc.freezeT > 0 && fc.moment) v.freeze = { caption: fc.moment.caption, unit: fc.moment.unit, area: fc.moment.area, k: T.freeze - fc.freezeT };
+      if (debugging) {
+        v.paused = true;
+        v.canRewind = true;
+        v.runReady = !!fc.edit;
+        if (g.tilesFor >= 0) {
+          var dd = d[g.tilesFor];
+          var tried = [];
+          dd.options.forEach(function (o, oi) { if (fc.tried[dd.id + ':' + oi]) tried.push(oi); });
+          var hintOpt = -1;
+          if (fc.failedRuns >= 4) fc.sol.wins.forEach(function (w) { if (w.decisionIndex === g.tilesFor && hintOpt < 0) hintOpt = w.option; });
+          v.tiles = { panel: g.tilesPanel, question: dd.label, options: dd.options, defaultIndex: dd.default || 0, tried: tried, hint: hintOpt,
+            chosen: fc.edit && fc.edit.decision === dd.id ? fc.edit.option : (dd.default || 0) };
+          v.highlight = highlightFor(fc, dd);
+        }
+        // the animated finger: first to the guided diamond, then to Run
+        if (!fc.tapped) v.pointer = R.diamondPos(d[guide]);
+        else if (fc.edit && g.tilesFor < 0) v.pointer = { x: R.L.run.x + R.L.run.w / 2, y: R.L.run.y + 20 };
+        if (g.tilesFor < 0) {
+          if (fc.edit) v.instruction = { text: 'Now press RUN  ▶', tone: 'go' };
+          else if (hint >= 0) v.instruction = { text: 'Hint: try the glowing ◆', tone: 'hint' };
+          else if (fc.failedRuns) v.instruction = { text: guide === fc.lastFailed ? 'Not that one. Try another option on this ◆' : 'Not that one. Tap another ◆', tone: 'retry' };
+          else v.instruction = { text: 'Tap a ◆ to change a call, then RUN', tone: 'start' };
+        }
+      }
+      if (g.botPointer) v.pointer = g.botPointer;
+      if (g.state === 'crash' || (g.state === 'intro' && fc.t >= fc.base.endT)) {
+        v.banner = { kind: 'crash', text: fc.base.reason + ' at ' + fc.base.endT.toFixed(1) + 's', k: g.stateT, sub: null };
+      }
+      if (passedNow) v.card = Object.assign({ k: g.stateT, skip: g.stateT > T.passedSkip }, fc.card);
+      if (g.state === 'failed' && g.stateT < T.failed) {
+        var lost = fc.lastEdit && d[fc.lastEdit.decisionIndex].options[fc.lastEdit.option];
+        v.banner = { kind: 'failed', k: g.stateT, why: lost && lost.failWhy || null };
+      }
+      return v;
+    }
+
+    function view() {
+      var v;
+      if (g.state === 'title') {
+        v = g.attract ? g.attract.view() : { now: g.now };
+        v.now = g.now; v.screen = 'title'; v.attract = !!g.attract;
+        v.top = booth ? booth.board(sessionLength()).slice(0, 5) : [];
+      } else if (g.state === 'results' || g.state === 'board') {
+        var s = g.session;
+        v = { now: g.now, screen: g.screen };
+        v.results = { fixed: s.fixed, total: s.fights.length, runs: s.runs, time: s.time,
+          entry: g.entry ? { text: initials(), slot: g.entry.slot, rank: g.entry.rank } : null };
+        if (g.state === 'board') v.board = { list: booth ? booth.board(s.fights.length) : [], fights: s.fights.length,
+          highlight: g.lastScore ? g.lastScore.id : -1, rank: g.lastScore ? g.lastScore.rank : 0 };
+      } else v = playView();
+      if (g.op) v.op = opData();
+      return v;
+    }
+
+    g.update = update; g.view = view; g.pointerDown = pointerDown; g.pointerMove = pointerMove; g.pointerUp = pointerUp;
+    g.reset = reset; g.startSession = startSession; g.run = run; g.chooseOption = chooseOption; g.rewind = rewind;
+    g.key = key; g.openOperator = openOperator; g.T = T;
+    g.tapBreakpoint = function (i) { var p = R.diamondPos(g.fc.fight.decisions[i]); pointerDown(p); };
+    g.tapTile = function (i) { var r = R.tileRects(g.fc.fight.decisions[g.tilesFor].options.length, g.tilesPanel)[i]; pointerDown({ x: r.x + r.w / 2, y: r.y + r.h / 2 }); };
+    g.tapRun = function () { pointerDown({ x: R.L.run.x + 50, y: R.L.run.y + 50 }); };
+    return g;
+  }
+
+  // Browser boot: fit the 1920x1080 canvas to the window, wire mouse + touch + keys, run the loop.
+  function boot() {
+    var canvas = root.document.getElementById('game');
+    if (!canvas || BP.game) return;   // idempotent: a harness may boot before DOMContentLoaded
+    var ctx = canvas.getContext('2d');
+    var game = createGame({ audio: BP.createAudio ? BP.createAudio() : null });
+    BP.game = game;
+    var scale = 1;
+    function fit() {
+      var dpr = root.devicePixelRatio || 1;
+      var s = Math.min(root.innerWidth / R.W, root.innerHeight / R.H);
+      canvas.style.width = Math.floor(R.W * s) + 'px'; canvas.style.height = Math.floor(R.H * s) + 'px';
+      canvas.width = Math.floor(R.W * s * dpr); canvas.height = Math.floor(R.H * s * dpr);
+      scale = s * dpr;
+    }
+    fit(); root.addEventListener('resize', fit);
+    function toLogical(e) {
+      var r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) / r.width * R.W, y: (e.clientY - r.top) / r.height * R.H };
+    }
+    canvas.addEventListener('pointerdown', function (e) { if (e.preventDefault) e.preventDefault(); game.pointerDown(toLogical(e)); });
+    canvas.addEventListener('pointermove', function (e) { game.pointerMove(toLogical(e)); });
+    root.addEventListener('pointerup', function () { game.pointerUp(); });
+    root.addEventListener('pointercancel', function () { game.pointerUp(); });
+    canvas.addEventListener('pointerleave', function () { game.pointerUp(); });
+    root.addEventListener('keydown', function (e) { game.key(e.key, e.shiftKey); });
+    var last = null;
+    function frame(ts) {
+      if (last == null) last = ts;
+      game.update((ts - last) / 1000); last = ts;
+      var v = game.view(); v.scale = scale;
+      R.draw(ctx, v);
+      root.requestAnimationFrame(frame);
+    }
+    root.requestAnimationFrame(frame);
+  }
+
+  BP.createGame = createGame;
+  BP.momentOf = momentOf;
+  BP.boot = boot;
+  if (root.document) {
+    if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', boot); else boot();
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { createGame: createGame, momentOf: momentOf };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+</body>
+</html>
