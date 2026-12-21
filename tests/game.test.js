@@ -62,8 +62,8 @@ test('a failed change is spent: Run is off, the same edit cannot be picked again
   assert.strictEqual(fc.edit, null, 'the failed edit is cleared');
   assert.strictEqual(v.runReady, false, 'Run is dim, so it cannot replay the loss');
   g.tapRun(); assert.strictEqual(g.state, 'debug', 'tapping Run does nothing without a new change');
-  assert.strictEqual(v.pointer.x, h.BP.render.diamondPos(fc.fight.decisions[1]).x, 'finger moves to the next untried breakpoint');
-  assert.strictEqual(fc.t, fc.fight.decisions[1].at);
+  assert.strictEqual(v.pointer.x, h.BP.render.diamondPos(fc.fight.decisions[0]).x, 'finger stays on the same breakpoint while it has untried options');
+  assert.strictEqual(fc.t, fc.fight.decisions[0].at);
   g.tapBreakpoint(0); g.tapTile(lose.option);
   assert.strictEqual(fc.edit, null, 'an already-failed option cannot be picked again');
   assert.deepStrictEqual(Array.from(g.view().tiles.tried), [lose.option]);
@@ -107,4 +107,33 @@ test('mashers get help and the booth still resets: 8 taps without Run light the 
   assert.strictEqual(g.state, 'title', 'idle reset back to the title');
   assert.strictEqual(g.dragging, false, 'reset clears a stuck drag');
   assert.deepStrictEqual(h.errors, []);
+});
+
+test('a failed run names why it lost, and the finger moves on only once a breakpoint is used up', () => {
+  const h = load();
+  const BP = h.BP, f2 = BP.fights.find(f => f.id === 'fight-02');
+  const g = BP.createGame({ fights: [f2] });
+  const tick = (pred) => { for (let i = 0; i < 4000 && !pred(); i++) g.update(1 / 30); assert.ok(pred(), 'timed out'); };
+  g.startSession(); tick(() => g.state === 'debug');
+  const d0 = f2.decisions[0];
+  for (let k = 0; k < 2; k++) {   // fight 2, breakpoint 1: both non-default options lose
+    const oi = d0.options.findIndex((o, i) => i !== (d0.default || 0) && !g.fc.tried[d0.id + ':' + i]);
+    g.chooseOption(0, oi); g.run();
+    tick(() => g.state === 'failed');
+    const b = g.view().banner;
+    assert.strictEqual(b.why, d0.options[oi].failWhy, 'Tests failed shows the authored reason');
+    tick(() => g.state === 'debug');
+    const v = g.view();
+    const expect = k === 0 ? 0 : 1;
+    assert.strictEqual(v.pointer.x, BP.render.diamondPos(f2.decisions[expect]).x, k === 0 ? 'stays on breakpoint 1' : 'moves to breakpoint 2 once 1 is used up');
+  }
+});
+
+test('verify gate: every losing edit needs a failWhy line', () => {
+  const solver = require('../solver.js'), fights = require('../fights/index.js');
+  const copy = JSON.parse(JSON.stringify(fights[0]));
+  copy.decisions.forEach(d => d.options.forEach(o => { delete o.failWhy; }));
+  const s = solver.solve(copy);
+  assert.ok(!s.ok && s.problems.some(p => /failWhy/.test(p)), 'missing failWhy is caught');
+  assert.ok(solver.gates(fights).ok, 'the shipped fights all have one');
 });

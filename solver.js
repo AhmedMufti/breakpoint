@@ -32,7 +32,8 @@
         var ok = win ? convincing(r.margin) : clearLoss(r.margin);
         if (!ok) problems.push(d.id + ' -> ' + opt.label + (win ? ' wins too narrowly' : ' loses too narrowly'));
         if (win && !opt.why) problems.push(d.id + ' -> ' + opt.label + ' wins but has no "why" line');
-        edits.push({ decision: d.id, decisionIndex: di, option: oi, label: opt.label, at: d.at, why: opt.why || null,
+        if (!win && !opt.failWhy) problems.push(d.id + ' -> ' + opt.label + ' loses but has no "failWhy" line');
+        edits.push({ decision: d.id, decisionIndex: di, option: oi, label: opt.label, at: d.at, why: opt.why || null, failWhy: opt.failWhy || null,
           win: win, reason: r.reason, endT: r.endT, margin: r.margin, marginOk: ok });
       });
     });

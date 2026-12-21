@@ -26,19 +26,24 @@
     decisions: [
       { id: 'marks', at: 0.8, unit: 'b-marks', label: 'What does our marksman do?', default: 0, options: [
         { label: 'Stay', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 0.8, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }] },
-        { label: 'Hit mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }] }
+        { label: 'Back off', icon: 'back', orders: [{ at: 0.8, unit: 'b-marks', set: { mode: 'retreat', for: 1.0 } }], call: 'MARKSMAN: BACK OFF',
+          failWhy: 'Their diver is faster. It chased our marksman down anyway.' },
+        { label: 'Hit mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }], call: 'MARKSMAN: HIT THEIR MAGE',
+          failWhy: 'Walking toward their mage put our marksman in the diver\'s path.' }
       ] },
       { id: 'tank', at: 1.5, unit: 'b-tank', label: 'What does our tank do?', default: 0, options: [
         { label: 'Push in', icon: 'fight', orders: [] },
-        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'role:support' } }] },
-        { label: 'Guard', icon: 'guard', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'guard:b-marks' } }],
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'role:support' } }], call: 'TANK: HIT THEIR HEALER',
+          failWhy: 'Nobody stopped the diver. It still killed our marksman.' },
+        { label: 'Guard', icon: 'guard', orders: [{ at: 1.5, unit: 'b-tank', set: { target: 'guard:b-marks' } }], call: 'TANK: GUARD OUR MARKSMAN',
           why: 'The tank peeled the diver off our marksman, and the marksman won the fight.' }
       ] },
       { id: 'team', at: 2.5, unit: 'blue', label: 'What does the team do?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 2.5, unit: 'blue', set: { target: 'role:support' } }] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 2.5, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }] }
+        { label: 'Hit healer', icon: 'focus-support', orders: [{ at: 2.5, unit: 'blue', set: { target: 'role:support' } }], call: 'TEAM: HIT THEIR HEALER',
+          failWhy: 'The diver killed our marksman before we reached their healer.' },
+        { label: 'Back off', icon: 'back', orders: [{ at: 2.5, unit: 'blue', set: { mode: 'retreat', for: 1.0 } }], call: 'TEAM: BACK OFF',
+          failWhy: 'Backing off did not shake the diver off our marksman.' }
       ] }
     ]
   };

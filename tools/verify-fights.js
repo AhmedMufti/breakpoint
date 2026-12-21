@@ -2,7 +2,7 @@
 /* Authoring gate: node breakpoint/tools/verify-fights.js
  * Brute-forces every single-decision edit of every fight. Fails (exit 1) if: a default timeline wins or
  * loses narrowly; a fight has 0 or more than 3 winning edits; a win is narrow (< 3 alive and < 30% HP) or
- * has no "why" line; a loss is narrow; two options of one decision play out identically; or the
+ * has no "why" line; a loss is narrow or has no "failWhy" line; two options of one decision play out identically; or the
  * first breakpoint's first option wins in more than one fight. Prints a summary table at the end. */
 'use strict';
 const fights = require('../fights/index.js');

@@ -24,18 +24,22 @@
     decisions: [
       { id: 'focus', at: 0.8, unit: 'b-marks', label: 'Marksman aims at?', default: 0, options: [
         { label: 'Nearest', icon: 'nearest', orders: [] },
-        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }] },
-        { label: 'Healer', icon: 'focus-support', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:support' } }] }
+        { label: 'Mage', icon: 'focus-mage', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:mage' } }], call: 'MARKSMAN: HIT THEIR MAGE',
+          failWhy: 'Their mage had already cast. We walked into the blast.' },
+        { label: 'Healer', icon: 'focus-support', orders: [{ at: 0.8, unit: 'b-marks', set: { target: 'role:support' } }], call: 'MARKSMAN: HIT THEIR HEALER',
+          failWhy: 'Aiming elsewhere cannot dodge a blast. It hit four of us.' }
       ] },
       { id: 'go', at: 2.0, unit: 'blue', label: 'When do we go in?', default: 0, options: [
         { label: 'Go now', icon: 'go', orders: go(2.0) },
-        { label: 'Wait 1s', icon: 'wait', orders: go(3.0),
+        { label: 'Wait 1s', icon: 'wait', orders: go(3.0), call: 'WAIT 1 SECOND, THEN GO',
           why: 'Their blast hit empty ground, then we fought them while it recharged.' },
-        { label: 'Wait 3s', icon: 'wait', orders: go(5.0) }
+        { label: 'Wait 3s', icon: 'wait', orders: go(5.0), call: 'WAIT 3 SECONDS',
+          failWhy: 'We waited too long: their blast was ready again and hit all five.' }
       ] },
       { id: 'hold', at: 4.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 4.0, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }] }
+        { label: 'Back off', icon: 'back', orders: [{ at: 4.0, unit: 'blue', set: { mode: 'retreat', for: 1.2 } }], call: 'BACK OFF',
+          failWhy: 'Too late: the blast had already hit four of us.' }
       ] }
     ]
   };

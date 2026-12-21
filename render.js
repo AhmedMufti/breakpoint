@@ -514,7 +514,7 @@
     if (v.banner) {
       var b = v.banner;
       if (b.kind === 'crash') banner(ctx, '✖ ' + b.text, C.red, 'rgba(90,14,22,0.94)', b.sub, b.k);
-      if (b.kind === 'failed') banner(ctx, '✖ Tests failed', C.red, 'rgba(90,14,22,0.94)', b.sub, b.k);
+      if (b.kind === 'failed') banner(ctx, '✖ Tests failed', C.red, 'rgba(90,14,22,0.94)', b.sub, b.k, b.why);
       if (b.kind === 'passed') {
         ctx.save(); ctx.globalAlpha = Math.max(0, 0.45 - b.k * 0.6); ctx.fillStyle = C.green; ctx.fillRect(0, 0, W, H); ctx.restore();
         banner(ctx, '✔ BUILD PASSED', C.green, 'rgba(12,58,30,0.95)', b.sub, b.k, b.why);

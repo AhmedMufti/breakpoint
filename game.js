@@ -6,7 +6,7 @@
   var BP = root.BP = root.BP || {};
   var sim = BP.sim, solver = BP.solver, R = BP.render;
 
-  var T = { crash: 1.9, passed: 3.4, failed: 1.7, rewind: 0.6, idleReset: 60, resultsReset: 40 };
+  var T = { crash: 1.9, passed: 3.4, failed: 2.8, rewind: 0.6, idleReset: 60, resultsReset: 40 };
   var MASH_TAPS = 8;   // taps without a Run before the next breakpoint lights up as a hint
   var REPLAY_SPEED = 2, SLOWMO_SPEED = 0.35, SLOWMO_BEFORE = 0.3, SLOWMO_AFTER = 1.6;
 
@@ -58,6 +58,8 @@
     }
     function guideDecision(fc) {
       var h = hintDecision(fc); if (h >= 0) return h;
+      // stay on the breakpoint that just failed while it still has options left; only then move on
+      if (fc.lastFailed >= 0 && untried(fc, fc.lastFailed)) return fc.lastFailed;
       var n = fc.fight.decisions.length, start = fc.lastFailed >= 0 ? fc.lastFailed + 1 : 0;
       for (var k = 0; k < n; k++) { var i = (start + k) % n; if (untried(fc, i)) return i; }
       return 0;
@@ -257,7 +259,10 @@
         var won = d[fc.edit.decisionIndex].options[fc.edit.option];
         v.banner = { kind: 'passed', k: g.stateT, why: won.why || null, sub: (fc.runs === 1 ? 'first try' : fc.runs + ' runs') };
       }
-      if (g.state === 'failed' && g.stateT < T.failed) v.banner = { kind: 'failed', k: g.stateT };
+      if (g.state === 'failed' && g.stateT < T.failed) {
+        var lost = fc.lastEdit && d[fc.lastEdit.decisionIndex].options[fc.lastEdit.option];
+        v.banner = { kind: 'failed', k: g.stateT, why: lost && lost.failWhy || null };
+      }
       return v;
     }
 

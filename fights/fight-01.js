@@ -27,13 +27,15 @@
     decisions: [
       { id: 'focus', at: 1.2, unit: 'b-marks', units: ['b-marks', 'b-mage'], label: 'Who do we hit?', default: 0, options: [
         { label: 'Nearest', icon: 'nearest', orders: aim('nearest') },
-        { label: 'Tank', icon: 'focus-tank', orders: aim('role:tank') },
-        { label: 'Healer', icon: 'focus-support', orders: aim('role:support'),
+        { label: 'Tank', icon: 'focus-tank', orders: aim('role:tank'), call: 'HIT THEIR TANK',
+          failWhy: 'Their healer kept healing while we lost our tank.' },
+        { label: 'Healer', icon: 'focus-support', orders: aim('role:support'), call: 'HIT THEIR HEALER',
           why: 'Their healer went down first, so nobody kept their front line alive.' }
       ] },
       { id: 'hold', at: 3.0, unit: 'blue', label: 'Keep fighting?', default: 0, options: [
         { label: 'Fight on', icon: 'fight', orders: [] },
-        { label: 'Back off', icon: 'back', orders: [{ at: 3.0, unit: 'blue', set: { mode: 'retreat', for: 1.5 } }] }
+        { label: 'Back off', icon: 'back', orders: [{ at: 3.0, unit: 'blue', set: { mode: 'retreat', for: 1.5 } }], call: 'BACK OFF',
+          failWhy: 'Backing off gave their healer time to top them up.' }
       ] }
     ]
   };
