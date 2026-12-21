@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* Renders the key BREAKPOINT moments to PNG without a browser.
- * Usage: node breakpoint/tools/frames.js [outDir=/tmp/bp-frames] */
+ * Usage: node tools/frames.js [outDir=/tmp/bp-frames] */
 'use strict';
 const fs = require('fs'), path = require('path');
 const { load } = require('./harness.js');

@@ -1,4 +1,4 @@
-/* Headless harness: loads breakpoint/index.html in jsdom with a real 2D canvas (@napi-rs/canvas)
+/* Headless harness: loads index.html in jsdom with a real 2D canvas (@napi-rs/canvas)
  * and a fake clock, so tests and the frame tool can drive the actual game and save PNGs. */
 'use strict';
 const fs = require('fs'), path = require('path');

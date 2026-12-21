@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* Contact sheet per fight: the loss tell (default timeline), the paused tiles at the fix's breakpoint, the freeze
- * on the payoff and the result card. Usage: node breakpoint/tools/fight-sheet.js [outDir=/tmp/bp-sheet] [fightId ...] */
+ * on the payoff and the result card. Usage: node tools/fight-sheet.js [outDir=/tmp/bp-sheet] [fightId ...] */
 'use strict';
 const fs = require('fs'), path = require('path');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-/* Builds breakpoint/dist/breakpoint.html: the whole game in one file (scripts and styles inlined), so a
- * tester can open it by double-click with no server. Usage: node breakpoint/tools/build-single.js */
+/* Builds dist/breakpoint.html: the whole game in one file (scripts and styles inlined), so a
+ * tester can open it by double-click with no server. Usage: node tools/build-single.js */
 'use strict';
 const fs = require('fs'), path = require('path');
 const root = path.join(__dirname, '..');

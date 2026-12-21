@@ -1,0 +1,45 @@
+name: Junie task
+
+# Runs JetBrains Junie (AI coding agent) headless on a task prompt.
+# Junie works on its own branch and opens a pull request for review.
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Task for Junie"
+        required: true
+        type: string
+      model:
+        description: "Model for Junie"
+        required: false
+        default: "sonnet"
+        type: string
+
+jobs:
+  junie:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Junie
+        id: junie
+        uses: JetBrains/junie-github-action@v1
+        with:
+          junie_api_key: ${{ secrets.JUNIE_API_KEY }}
+          prompt: ${{ inputs.prompt }}
+          model: ${{ inputs.model }}
+      - name: Show result
+        if: always()
+        run: |
+          echo "branch: ${{ steps.junie.outputs.branch_name }}"
+          echo "commit: ${{ steps.junie.outputs.commit_sha }}"
+          echo "pr: ${{ steps.junie.outputs.pr_url }}"
