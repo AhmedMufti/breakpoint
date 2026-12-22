@@ -1,33 +1,33 @@
-# BREAKPOINT: Debug the Throw
-
-**We lost the fight. Rewind it, change one call, and watch it win.**
+# Drawn to Fly
 
 A booth mini game for the Cloud9 x JetBrains "Sky's The Limit" hackathon (Event Mini Game).
 
-A short 5v5 team fight plays and your team loses. The game pauses in a debugger: breakpoints sit on the
-timeline at the moments that mattered. Tap one, pick a different call, press **RUN**, and watch the replay.
-If your call fixes it: **BUILD PASSED**, with the before and after and the line of "code" you changed.
+**Draw anything. It flies as far as its shape lets it.**
 
-- **One minute, no reading needed.** Two fights per player, about 65 seconds, with hints that keep the queue moving.
-- **Every fight is proven fixable.** A solver replays every possible single change for every fight, and the build
-  fails if a fight has no fix, too many fixes, a lucky-looking win, or two options that play out the same.
-- **Made for a booth.** Attract mode, daily and all-time boards, "x% of the booth found this fix", a coach's call
-  that staff set at the event, and a PIN-locked operator panel (Shift+O).
-- **Runs offline.** One HTML page, no server, no account. `dist/breakpoint.html` is the whole game in one file.
+1. A fan draws any shape with a finger, like a potato, a cat or their name.
+2. The game reads the drawing as a wing. Long, slim shapes get lift; tall, spiky, inky ones get drag. You see LIFT, DRAG and BALANCE before launch, so every result has a visible cause.
+3. The glider jumps off a cloud cliff. Hold anywhere to pull up and fly through warm-air bubbles to climb.
+4. Distance is counted in sky layers, Cloud 1 to Cloud 9.
+5. Every glider joins today's shared sky, and every flight adds to the booth's climb. When the crowd's flights add up, the whole sky breaks through to a sunrise.
 
 ## Run it
 
-Open `index.html`, or double-click `dist/breakpoint.html`.
+Open `index.html` in a browser, or the single file `dist/drawn-to-fly.html`. Touch screens and tablets work best. No server and no install are needed.
 
-```bash
-npm install
-npm run verify   # proves every fight: default loses, 1-2 fixes win convincingly
-npm test         # sim determinism, fights, booth flow, full sessions in a headless page
-npm run build    # rebuilds dist/breakpoint.html
+## Develop
+
+```
+npm install      # dev tools for headless tests and screenshots
+npm test         # physics, game flow and the flight-lab gate
+npm run lab      # flight lab: 2,600 random drawings, reports how they fly
+npm run frames   # renders the key screens to PNG without a browser
+npm run build    # writes dist/drawn-to-fly.html
 ```
 
-All units and the arena are original. No game assets, names or logos from any publisher are used.
+### The flight lab
+
+Every drawing must be fun to throw, so `tools/flightlab.js` throws thousands of random drawings at the physics in 13 families (potatoes, circles, stars, scribbles, letters, spirals, hearts...). The gate: at least 95% pass Cloud 2 and fewer than 5% tumble out in the first second. A simple "thermal rider" bot checks that holding through warm air helps.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT

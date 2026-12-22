@@ -285,36 +285,49 @@
     return null;
   }
 
-  // input(t) -> true while the player holds (flare). Returns the flight.
-  function fly(body, opts) {
+  // A flight you can step one tick at a time (the game steps it with the player's hold each frame).
+  function createFlight(body, opts) {
     opts = opts || {};
-    var seed = opts.seed || 1;
-    var hold = opts.hold || function () { return false; };
-    var record = opts.record !== false;
+    var seed = opts.seed || 1, record = opts.record !== false;
     var st = { x: 0, y: P.cliffHeight, vx: P.launchSpeed, vy: 0.5, a: 0, w: 0, t: 0 };
-    var f = {}, path = [], maxSpinHit = 0, tumble = false, i = 0;
-    var steps = Math.round(P.maxTime / P.dt);
-    for (i = 0; i < steps; i++) {
+    var f = {}, path = [], spinHits = 0, n = 0, steps = Math.round(P.maxTime / P.dt), holds = [];
+    var fl = { st: st, done: false, path: path, holds: holds };
+    fl.step = function (holding) {
+      if (fl.done) return st;
       var up = thermalAt(st.x, st.y, seed);
       var ax = st.vx - P.breeze;
       aero(body, st.a, ax, st.vy - up, st.w, f);
-      var holding = hold(st.t, st);
+      if (holding) holds.push(n);
       var target = Math.atan2(st.vy - up, ax) + (holding ? P.trimHold : P.trim);
       var err = wrap(target - st.a);
       // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
       var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
-      var tq = body.inertia * (wob + P.assist * err - P.damp * st.w);
+      var acc = wob + P.assist * err - P.damp * st.w;
       st.vx += (f.fx / body.mass) * P.dt;
       st.vy += (f.fy / body.mass - G) * P.dt;
-      st.w += (tq / body.inertia) * P.dt;
-      if (st.w > P.maxSpin) { st.w = P.maxSpin; maxSpinHit++; }
-      if (st.w < -P.maxSpin) { st.w = -P.maxSpin; maxSpinHit++; }
+      st.w += acc * P.dt;
+      if (st.w > P.maxSpin) { st.w = P.maxSpin; spinHits++; }
+      if (st.w < -P.maxSpin) { st.w = -P.maxSpin; spinHits++; }
       st.x += st.vx * P.dt; st.y += st.vy * P.dt; st.a += st.w * P.dt; st.t += P.dt;
-      if (record && (i % 4 === 0)) path.push({ t: st.t, x: st.x, y: st.y, a: st.a, up: up > 0.2 });
-      if (st.y <= 0) break;
-    }
-    if (st.t <= 1.2) tumble = true;
-    return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: maxSpinHit, tumble: tumble, landed: st.y <= 0 };
+      st.up = up;
+      if (record && (n % 4 === 0)) path.push({ t: st.t, x: st.x, y: st.y, a: st.a, up: up > 0.2 });
+      n++;
+      if (st.y <= 0 || n >= steps) fl.done = true;
+      return st;
+    };
+    fl.result = function () {
+      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice() };
+    };
+    return fl;
+  }
+
+  // Fly to the end in one go. hold(t, st) -> true while the player holds (pulls up).
+  function fly(body, opts) {
+    opts = opts || {};
+    var hold = opts.hold || function () { return false; };
+    var fl = createFlight(body, opts);
+    while (!fl.done) fl.step(hold(fl.st.t, fl.st));
+    return fl.result();
   }
 
   // Sky layers: Cloud 1 at the cliff, Cloud 9 far away. Tuned with the flight lab.
@@ -325,7 +338,7 @@
     return n;
   }
 
-  var api = { P: P, LAYERS: LAYERS, makeBody: makeBody, fly: fly, aero: aero, thermalAt: thermalAt, bubblesNear: bubblesNear, nextBubble: nextBubble, cloudFor: cloudFor, stats: stats };
+  var api = { P: P, LAYERS: LAYERS, makeBody: makeBody, fly: fly, createFlight: createFlight, aero: aero, thermalAt: thermalAt, bubblesNear: bubblesNear, nextBubble: nextBubble, cloudFor: cloudFor, stats: stats };
   root.DTF = root.DTF || {};
   root.DTF.aero = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

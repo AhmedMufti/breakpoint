@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Drawn to Fly</title>
+<style>
+html, body { margin: 0; height: 100%; background: #0b2a5c; overflow: hidden; }
+canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Drawn to Fly: draw anything and it flies"></canvas>
+<script>
+/* Drawn to Fly - deterministic random numbers (copied from Final Blow src/rng.js).
+ * Same seed, same numbers: a flight replays identically. */
+(function (root) {
+  'use strict';
+
+  function hashString(str) {
+    // FNV-1a 32-bit
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    function next() {
+      a = (a + 0x6d2b79f5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    }
+    return {
+      next: next,
+      range: function (min, max) { return min + (max - min) * next(); },
+      int: function (min, maxInclusive) { return Math.floor(min + (maxInclusive - min + 1) * next()); },
+      chance: function (p) { return next() < p; },
+      gauss: function () {
+        // Box-Muller, mean 0, sd 1
+        var u = 1 - next();
+        var v = next();
+        return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+      }
+    };
+  }
+
+  function createRng(seed) {
+    return mulberry32(typeof seed === 'string' ? hashString(seed) : seed);
+  }
+
+  var api = { hashString: hashString, createRng: createRng };
+  root.DTF = root.DTF || {};
+  root.DTF.rng = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Drawn to Fly - turns a drawing into a glider and flies it.
+ * Pure and deterministic: same drawing + same seed + same taps = same flight.
+ * Every segment of the drawing is a little flat plate. Air hitting a plate pushes on it,
+ * so long smooth shapes glide, round blobs float down, spiky ones brake.
+ * A gentle "assist" keeps the glider pointing into the wind so scribbles fly instead of tumbling.
+ */
+(function (root) {
+  'use strict';
+
+  var G = 9.81;
+  var P = {
+    cliffHeight: 40,      // m
+    launchSpeed: 14,      // m/s
+    dt: 1 / 120,
+    maxTime: 40,          // s
+    kN: 0.7,              // plate force per m (used for wobble torque only)
+    wobble: 0.05,
+    maxWobble: 6,         // rad/s^2
+    area: 0.15,           // m^2 reference wing area of a 1 m drawing
+    clSlope: 3.0,         // lift = kL * clSlope * sin(2 * alpha)
+    stall: 0.32,          // rad
+    minLift: 0.22,        // a perfect circle still has this much wing
+    cdFront: 1.0, 
+    cdInk: 0.012,
+    cdInduced: 0.06,
+    cdBody: 0.05,
+    breeze: 5,            // m/s tailwind: draggy shapes drift with it
+    kT: 0.012,            // skin friction per m of plate
+    trim: 0.12,           // rad: assisted cruise angle of attack
+    trimHold: 0.3,        // rad: nose-up angle while the player holds
+    assist: 30,           // assist stiffness
+    damp: 7,              // angular damping
+    maxSpin: 7,           // rad/s cap
+    segments: 48,         // resample count
+    wireMass: 0.06,       // mass per metre of drawn line (capped, see inkCap)
+    inkCap: 8,
+    fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
+    thermals: { start: 20, every: 34, slope: 0.32, low: -3, high: 9, radius: 7, lift: 12 }
+  };
+
+  function len(x, y) { return Math.sqrt(x * x + y * y); }
+  function wrap(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+
+  // strokes: [[{x,y}...]...] in screen pixels, y down. Returns a body in metres, y up.
+  function resample(strokes, n) {
+    var pts = [], total = 0, i, j;
+    var lines = strokes.filter(function (s) { return s && s.length > 1; });
+    lines.forEach(function (s) {
+      for (j = 1; j < s.length; j++) total += len(s[j].x - s[j - 1].x, s[j].y - s[j - 1].y);
+    });
+    if (total <= 0) return null;
+    var out = [];
+    lines.forEach(function (s) {
+      var sl = 0;
+      for (j = 1; j < s.length; j++) sl += len(s[j].x - s[j - 1].x, s[j].y - s[j - 1].y);
+      var count = Math.max(2, Math.round(n * sl / total));
+      var step = sl / count, acc = 0, k = 1, prev = s[0], line = [{ x: s[0].x, y: -s[0].y }];
+      var need = step;
+      for (j = 1; j < s.length && k <= count; j++) {
+        var a = s[j - 1], b = s[j], d = len(b.x - a.x, b.y - a.y), pos = 0;
+        while (d - pos >= need - acc && k <= count) {
+          pos += need - acc; acc = 0;
+          var t = d > 0 ? pos / d : 0;
+          line.push({ x: a.x + (b.x - a.x) * t, y: -(a.y + (b.y - a.y) * t) });
+          k++;
+        }
+        acc += d - pos;
+      }
+      if (line.length < 2) line.push({ x: s[s.length - 1].x, y: -s[s.length - 1].y });
+      out.push(line);
+    });
+    return out;
+  }
+
+  function polyArea(p) {
+    var a = 0, cx = 0, cy = 0;
+    for (var i = 0; i < p.length; i++) {
+      var q = p[i], r = p[(i + 1) % p.length], c = q.x * r.y - r.x * q.y;
+      a += c; cx += (q.x + r.x) * c; cy += (q.y + r.y) * c;
+    }
+    a /= 2;
+    if (Math.abs(a) < 1e-9) return { area: 0, cx: 0, cy: 0 };
+    return { area: Math.abs(a), cx: cx / (6 * a), cy: cy / (6 * a) };
+  }
+
+  function makeBody(strokes, opts) {
+    opts = opts || {};
+    var lines = resample(strokes, P.segments);
+    if (!lines) return null;
+    // bounding box -> scale so the biggest side is 1 m
+    var minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
+    lines.forEach(function (l) { l.forEach(function (p) {
+      if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x;
+      if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y; }); });
+    var ext = Math.max(maxx - minx, maxy - miny);
+    if (ext <= 0) return null;
+    // friendly refusals: a dot, or a bare stick, isn't a glider
+    if (ext < (opts.minSize || 60)) return { error: 'tiny' };
+    var thin = Math.min(maxx - minx, maxy - miny) / ext;
+    var s = 1 / ext;
+    lines = lines.map(function (l) { return l.map(function (p) { return { x: (p.x - minx) * s, y: (p.y - miny) * s }; }); });
+    // closed shapes: a line whose ends meet
+    var segs = [], fills = [];
+    lines.forEach(function (l) {
+      var a = l[0], b = l[l.length - 1];
+      var closed = l.length > 4 && len(a.x - b.x, a.y - b.y) < 0.18;
+      var pa = closed ? polyArea(l) : null;
+      // outward normals for closed shapes: polygon winding sign
+      var wind = 0;
+      if (closed) { for (var q = 0; q < l.length; q++) { var u = l[q], v = l[(q + 1) % l.length]; wind += u.x * v.y - v.x * u.y; } }
+      var side = closed ? (wind > 0 ? 1 : -1) : 0;
+      for (var i = 1; i < l.length; i++) segs.push([l[i - 1], l[i], side]);
+      if (closed) {
+        segs.push([b, a, side]);
+        if (pa.area > 0.01) fills.push(pa);
+      }
+    });
+    // mass properties
+    var M = 0, mx = 0, my = 0, wire = 0;
+    segs.forEach(function (sg) { wire += len(sg[1].x - sg[0].x, sg[1].y - sg[0].y); });
+    var parts = [];
+    segs.forEach(function (sg) {
+      var L = len(sg[1].x - sg[0].x, sg[1].y - sg[0].y);
+      var m = P.wireMass * Math.min(wire, P.inkCap) * L / wire;
+      parts.push({ m: m, x: (sg[0].x + sg[1].x) / 2, y: (sg[0].y + sg[1].y) / 2 });
+    });
+    var fillArea = 0;
+    fills.forEach(function (f) {
+      fillArea += f.area;
+      parts.push({ m: P.fillMass * f.area, x: f.cx, y: f.cy, area: f.area });
+    });
+    parts.forEach(function (p) { M += p.m; mx += p.m * p.x; my += p.m * p.y; });
+    var cx = mx / M, cy = my / M, I = 0;
+    parts.forEach(function (p) {
+      var dx = p.x - cx, dy = p.y - cy;
+      I += p.m * (dx * dx + dy * dy) + (p.area ? p.m * p.area / 6 : 0);
+    });
+    M += 0.3; // every glider has a paper "spine" so tiny doodles still have weight
+    I = Math.max(I, 0.02 * M);
+    var panels = segs.map(function (sg) {
+      var dx = sg[1].x - sg[0].x, dy = sg[1].y - sg[0].y, L = len(dx, dy);
+      return { x: (sg[0].x + sg[1].x) / 2 - cx, y: (sg[0].y + sg[1].y) / 2 - cy, L: L, dx: L ? dx / L : 1, dy: L ? dy / L : 0, side: sg[2] };
+    }).filter(function (p) { return p.L > 1e-6; });
+    // outline for drawing, relative to centre of mass
+    var outline = lines.map(function (l) { return l.map(function (p) { return { x: p.x - cx, y: p.y - cy }; }); });
+    // a single straight stick (no width in any direction) is refused
+    var sxx = 0, syy = 0, sxy = 0, wsum = 0;
+    panels.forEach(function (p) { sxx += p.L * p.x * p.x; syy += p.L * p.y * p.y; sxy += p.L * p.x * p.y; wsum += p.L; });
+    sxx /= wsum; syy /= wsum; sxy /= wsum;
+    var tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+    var minor = tr / 2 - disc, major = tr / 2 + disc;
+    if (major > 0 && Math.sqrt(Math.max(0, minor) / major) < 0.06) return { error: 'stick' };
+    var body = { panels: panels, outline: outline, mass: M, inertia: I, wire: wire, fillArea: fillArea, flip: 1, spin0: 0 };
+    orient(body);
+    return body;
+  }
+
+  // Aero force and torque. The drawing is read as a wing seen from the side:
+  //  - lift comes from how long and slim it is (a circle is a poor wing, a long smooth shape a good one),
+  //  - drag comes from how tall it stands against the air (frontal height) and how much ink it has (spiky = rough),
+  //  - the twist that makes a glider wobble comes from the plate model on every drawn segment.
+  // (vx, vy) is the glider's velocity through the air; a is its angle; w its spin.
+  function aero(body, a, vx, vy, w, out) {
+    var V = len(vx, vy);
+    if (V < 1e-6) { out.fx = 0; out.fy = 0; out.tq = 0; out.alpha = 0; return out; }
+    var gam = Math.atan2(vy, vx);
+    var al = wrap(a - gam); // angle of attack; drawings fly either way up, so fold to +-90 deg
+    var flip = 1;
+    if (al > Math.PI / 2) { al -= Math.PI; } else if (al < -Math.PI / 2) { al += Math.PI; }
+    var q = 0.5 * 1.2 * V * V * P.area;
+    var aal = Math.abs(al);
+    var cl = body.kL * P.clSlope * Math.sin(2 * al);
+    if (aal > P.stall) cl *= Math.max(0.35, 1 - (aal - P.stall) * 2.2);
+    var h = frontal(body, al);
+    var cd = P.cdFront * h * (0.2 + 0.8 * (1 - body.slim)) + P.cdInk * body.ink + P.cdInduced * cl * cl + P.cdBody;
+    var L = q * cl, D = q * cd;
+    // drag opposes motion, lift is perpendicular to it (rotate velocity direction by +90)
+    var ux = vx / V, uy = vy / V;
+    out.fx = -D * ux - L * uy;
+    out.fy = -D * uy + L * ux;
+    // wobble torque from the plate model (scaled down: personality, not chaos)
+    var c = Math.cos(a), sn = Math.sin(a), tq = 0, ps = body.panels;
+    for (var i = 0; i < ps.length; i++) {
+      var p = ps[i];
+      var rx = c * p.x - sn * p.y, ry = sn * p.x + c * p.y;
+      var dx = c * p.dx - sn * p.dy, dy = sn * p.dx + c * p.dy;
+      var nx = dy, ny = -dx;
+      var px_ = vx - w * ry, py_ = vy + w * rx;
+      var Vp = len(px_, py_), vn = px_ * nx + py_ * ny;
+      var kn = P.kN * p.L * Vp * vn;
+      tq += rx * (-kn * ny) - ry * (-kn * nx);
+    }
+    out.tq = tq * P.wobble;
+    out.alpha = al; out.cl = cl; out.cd = cd;
+    return out;
+  }
+
+  // frontal height of the drawing for a given angle of attack (precomputed table)
+  function frontal(body, al) {
+    var n = body.front.length;
+    var idx = Math.round(((al + Math.PI / 2) / Math.PI) * (n - 1));
+    return body.front[Math.max(0, Math.min(n - 1, idx))];
+  }
+
+  // Hold the drawing along its long axis (its "wing"), work out its wing quality and frontal heights.
+  function orient(body) {
+    var ps = body.panels, sxx = 0, syy = 0, sxy = 0, ws = 0;
+    ps.forEach(function (p) { sxx += p.L * p.x * p.x; syy += p.L * p.y * p.y; sxy += p.L * p.x * p.y; ws += p.L; });
+    sxx /= ws; syy /= ws; sxy /= ws;
+    var phi = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    var c = Math.cos(-phi), s = Math.sin(-phi);
+    function rot(p) { var x = c * p.x - s * p.y, y = s * p.x + c * p.y; p.x = x; p.y = y; }
+    ps.forEach(function (p) { rot(p); var dx = c * p.dx - s * p.dy, dy = s * p.dx + c * p.dy; p.dx = dx; p.dy = dy; });
+    body.outline.forEach(function (l) { l.forEach(rot); });
+    // extents along and across the wing
+    var pts = [];
+    body.outline.forEach(function (l) { l.forEach(function (p) { pts.push(p); }); });
+    var minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+    pts.forEach(function (p) { if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x; if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y; });
+    var chord = maxx - minx, thick = maxy - miny;
+    var slim = 1 - Math.min(1, thick / Math.max(1e-6, chord));
+    body.chord = chord; body.thick = thick;
+    body.slim = slim;
+    body.kL = P.minLift + (1 - P.minLift) * Math.pow(slim, 0.8);
+    body.ink = Math.min(body.wire, P.inkCap);
+    // frontal height table for angles of attack -90..90 deg
+    body.front = [];
+    for (var k = 0; k < 37; k++) {
+      var al = -Math.PI / 2 + Math.PI * k / 36, ca = Math.cos(-al), sa = Math.sin(-al), lo = 1e9, hi = -1e9;
+      pts.forEach(function (p) { var y = sa * p.x + ca * p.y; if (y < lo) lo = y; if (y > hi) hi = y; });
+      body.front.push(hi - lo);
+    }
+    // nose: put the heavier end forward (that's what makes a paper dart stable)
+    var mx = 0, mw = 0;
+    ps.forEach(function (p) { mx += p.L * p.x; mw += p.L; });
+    var noseAhead = mx / mw; // ink centre relative to centre of mass along the wing
+    body.balanceOffset = noseAhead;
+    body.stats = stats(body);
+    return body;
+  }
+
+  // Honest numbers for the pre-launch read: measured from the same physics.
+  function stats(body) {
+    var f = {}, V = 12;
+    aero(body, P.trim, V, 0, 0, f);
+    var lift = f.fy, drag = Math.max(1e-3, -f.fx), weight = body.mass * G;
+    var twist = Math.abs(f.tq) / (body.inertia * P.assist * 0.25 + 1e-6);
+    return {
+      lift: clamp01(body.kL),
+      drag: clamp01((f.cd - P.cdBody) / 0.35),
+      balance: clamp01(1 - twist),
+      ld: lift / drag, weight: weight
+    };
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+
+  // Warm-air bubbles: visible puffs of rising air at different heights. Fly through one and it lifts you.
+  function bubble(cell, seed) {
+    var T = P.thermals;
+    var h = (Math.imul(cell + 1, 2654435761) ^ Math.imul((seed | 0) + 7, 40503)) >>> 0;
+    var r1 = (h % 1000) / 1000, r2 = ((h >>> 10) % 1000) / 1000;
+    var bx = T.start + cell * T.every + T.every * (0.2 + 0.6 * r1);
+    // bubbles sit around the path a plain glide would take, some a little above it (reach them by pulling up)
+    var by = Math.max(5, P.cliffHeight - bx * T.slope + T.low + (T.high - T.low) * r2);
+    return { x: bx, y: by, r: T.radius, lift: T.lift };
+  }
+  function bubblesNear(x, seed) {
+    var T = P.thermals;
+    var cell = Math.floor((x - T.start) / T.every);
+    var out = [];
+    for (var c = cell - 1; c <= cell + 1; c++) if (c >= 0) out.push(bubble(c, seed));
+    return out;
+  }
+  function thermalAt(x, y, seed) {
+    var bs = bubblesNear(x, seed), up = 0;
+    for (var i = 0; i < bs.length; i++) {
+      var b = bs[i], d = len(x - b.x, y - b.y) / b.r;
+      if (d < 1) up += b.lift * (1 - d * d);
+    }
+    return up;
+  }
+  function nextBubble(x, seed) {
+    var T = P.thermals, cell = Math.max(0, Math.floor((x - T.start) / T.every));
+    for (var c = cell; c < cell + 3; c++) { var b = bubble(c, seed); if (b.x > x - 2) return b; }
+    return null;
+  }
+
+  // A flight you can step one tick at a time (the game steps it with the player's hold each frame).
+  function createFlight(body, opts) {
+    opts = opts || {};
+    var seed = opts.seed || 1, record = opts.record !== false;
+    var st = { x: 0, y: P.cliffHeight, vx: P.launchSpeed, vy: 0.5, a: 0, w: 0, t: 0 };
+    var f = {}, path = [], spinHits = 0, n = 0, steps = Math.round(P.maxTime / P.dt), holds = [];
+    var fl = { st: st, done: false, path: path, holds: holds };
+    fl.step = function (holding) {
+      if (fl.done) return st;
+      var up = thermalAt(st.x, st.y, seed);
+      var ax = st.vx - P.breeze;
+      aero(body, st.a, ax, st.vy - up, st.w, f);
+      if (holding) holds.push(n);
+      var target = Math.atan2(st.vy - up, ax) + (holding ? P.trimHold : P.trim);
+      var err = wrap(target - st.a);
+      // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
+      var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
+      var acc = wob + P.assist * err - P.damp * st.w;
+      st.vx += (f.fx / body.mass) * P.dt;
+      st.vy += (f.fy / body.mass - G) * P.dt;
+      st.w += acc * P.dt;
+      if (st.w > P.maxSpin) { st.w = P.maxSpin; spinHits++; }
+      if (st.w < -P.maxSpin) { st.w = -P.maxSpin; spinHits++; }
+      st.x += st.vx * P.dt; st.y += st.vy * P.dt; st.a += st.w * P.dt; st.t += P.dt;
+      st.up = up;
+      if (record && (n % 4 === 0)) path.push({ t: st.t, x: st.x, y: st.y, a: st.a, up: up > 0.2 });
+      n++;
+      if (st.y <= 0 || n >= steps) fl.done = true;
+      return st;
+    };
+    fl.result = function () {
+      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice() };
+    };
+    return fl;
+  }
+
+  // Fly to the end in one go. hold(t, st) -> true while the player holds (pulls up).
+  function fly(body, opts) {
+    opts = opts || {};
+    var hold = opts.hold || function () { return false; };
+    var fl = createFlight(body, opts);
+    while (!fl.done) fl.step(hold(fl.st.t, fl.st));
+    return fl.result();
+  }
+
+  // Sky layers: Cloud 1 at the cliff, Cloud 9 far away. Tuned with the flight lab.
+  var LAYERS = [0, 20, 32, 50, 75, 110, 160, 230, 320]; // distance in m where Cloud n starts (n = index+1)
+  function cloudFor(d) {
+    var n = 1;
+    for (var i = 0; i < LAYERS.length; i++) if (d >= LAYERS[i]) n = i + 1;
+    return n;
+  }
+
+  var api = { P: P, LAYERS: LAYERS, makeBody: makeBody, fly: fly, createFlight: createFlight, aero: aero, thermalAt: thermalAt, bubblesNear: bubblesNear, nextBubble: nextBubble, cloudFor: cloudFor, stats: stats };
+  root.DTF = root.DTF || {};
+  root.DTF.aero = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Drawn to Fly - today's shared sky: every glider drawn at this booth, kept on this device. */
+(function (root) {
+  'use strict';
+  var KEY = 'dtf.sky.v1', MAX = 120;
+  function today() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  function load() {
+    var s = null;
+    try { s = JSON.parse(root.localStorage.getItem(KEY)); } catch (e) { s = null; }
+    if (!s || s.day !== today()) s = { day: today(), flights: [], climb: 0, count: 0, best: 0, sunrise: false };
+    return s;
+  }
+  function save(s) { try { root.localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* private mode: sky lives in memory */ } }
+  function simplify(outline) {
+    return outline.map(function (l) {
+      var step = Math.max(1, Math.floor(l.length / 18)), out = [];
+      for (var i = 0; i < l.length; i += step) out.push([Math.round(l[i].x * 100) / 100, Math.round(l[i].y * 100) / 100]);
+      var last = l[l.length - 1]; out.push([Math.round(last.x * 100) / 100, Math.round(last.y * 100) / 100]);
+      return out;
+    });
+  }
+  var SUNRISE = 270; // sum of clouds reached by today's flights that breaks the sky open
+  function add(s, flight) {
+    s.flights.push({ o: simplify(flight.outline), c: flight.cloud, d: Math.round(flight.distance), name: flight.name || '' });
+    if (s.flights.length > MAX) s.flights.shift();
+    s.count++; s.climb += flight.cloud; if (flight.distance > s.best) s.best = Math.round(flight.distance);
+    var justRose = !s.sunrise && s.climb >= SUNRISE;
+    if (justRose) s.sunrise = true;
+    save(s);
+    return justRose;
+  }
+  var api = { load: load, save: save, add: add, SUNRISE: SUNRISE };
+  root.DTF = root.DTF || {}; root.DTF.sky = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Drawn to Fly - tiny synth: whoosh, chimes that climb with every cloud, a soft landing. */
+(function (root) {
+  'use strict';
+  var ctx = null, master = null;
+  function on() {
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return true; }
+    var AC = root.AudioContext || root.webkitAudioContext;
+    if (!AC) return false;
+    ctx = new AC(); master = ctx.createGain(); master.gain.value = 0.5; master.connect(ctx.destination);
+    return true;
+  }
+  function tone(freq, dur, type, vol, delay) {
+    if (!ctx) return;
+    var t = ctx.currentTime + (delay || 0), o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol || 0.3, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+  }
+  function noise(dur, from, to, vol) {
+    if (!ctx) return;
+    var n = Math.floor(ctx.sampleRate * dur), buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+    for (var i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    var s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), t = ctx.currentTime;
+    s.buffer = buf; f.type = 'bandpass'; f.Q.value = 0.8;
+    f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(to, t + dur);
+    g.gain.value = vol || 0.4; s.connect(f); f.connect(g); g.connect(master); s.start(t);
+  }
+  var SCALE = [523, 587, 659, 784, 880, 1047, 1175, 1319, 1568]; // C major pentatonic-ish, one per cloud
+  var api = {
+    on: on,
+    pen: function () { tone(880 + Math.random() * 200, 0.05, 'triangle', 0.04); },
+    launch: function () { noise(0.7, 400, 2400, 0.5); tone(392, 0.25, 'triangle', 0.15); tone(587, 0.3, 'triangle', 0.12, 0.08); },
+    cloud: function (n) { var f = SCALE[Math.max(0, Math.min(8, n - 1))]; tone(f, 0.5, 'sine', 0.25); tone(f * 1.5, 0.6, 'sine', 0.12, 0.06); },
+    warm: function () { noise(0.5, 300, 1200, 0.25); tone(330, 0.4, 'sine', 0.08); },
+    land: function () { noise(0.5, 900, 200, 0.4); tone(196, 0.4, 'sine', 0.2); },
+    refuse: function () { tone(220, 0.15, 'square', 0.08); tone(180, 0.2, 'square', 0.08, 0.12); },
+    result: function (n) { for (var i = 0; i < Math.min(n, 9); i++) tone(SCALE[i], 0.35, 'sine', 0.12, i * 0.07); }
+  };
+  root.DTF = root.DTF || {}; root.DTF.audio = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+/* Drawn to Fly - the booth game: draw, read, fly, land, join the sky. */
+(function (root) {
+  'use strict';
+  var A = root.DTF.aero, SKY = root.DTF.sky, AU = root.DTF.audio;
+  var W = 1920, H = 1080;              // logical canvas
+  var PAD = { x: 1010, y: 210, w: 780, h: 600 };
+  var FLY_BTN = { x: 1010, y: 850, w: 520, h: 130 }, CLEAR_BTN = { x: 1570, y: 850, w: 220, h: 130 };
+  var AGAIN_BTN = { x: 760, y: 820, w: 400, h: 120 };
+  var PX = 18;                         // pixels per metre in flight
+  var GLIDER_SCALE = 9;                // a 1 m drawing is drawn 5 m wide so you can see it
+  var INK = '#13284a', PAPER = '#fffaf0', GOLD = '#ffc94d';
+  var FONT = '"Trebuchet MS", "Segoe UI", system-ui, sans-serif';
+
+  function Game(canvas) {
+    this.c = canvas; this.ctx = canvas.getContext('2d');
+    this.state = 'draw'; this.t = 0; this.stateT = 0;
+    this.strokes = []; this.cur = null; this.msg = null; this.msgT = 0;
+    this.sky = SKY.load();
+    this.ambient = this.makeAmbient();
+    this.seed = (this.sky.count + 1) * 7919;
+    this.flight = null; this.body = null; this.holding = false;
+    this.lastInput = 0; this.pops = [];
+    this.bind();
+    this.resize();
+  }
+  var G = Game.prototype;
+
+  // ---------- input ----------
+  G.bind = function () {
+    var self = this, c = this.c;
+    function pos(e) { var r = c.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; }
+    c.addEventListener('pointerdown', function (e) { AU.on(); try { c.setPointerCapture && c.setPointerCapture(e.pointerId); } catch (_) {} self.pointerDown(pos(e)); e.preventDefault && e.preventDefault(); });
+    c.addEventListener('pointermove', function (e) { self.pointerMove(pos(e)); });
+    c.addEventListener('pointerup', function (e) { self.pointerUp(pos(e)); });
+    c.addEventListener('pointercancel', function (e) { self.pointerUp(pos(e)); });
+    root.addEventListener('keydown', function (e) { if (e.key === ' ') { self.holding = self.state === 'fly'; } if (e.key === 'Enter' && self.state === 'draw') self.launch(); });
+    root.addEventListener('keyup', function (e) { if (e.key === ' ') self.holding = false; });
+    root.addEventListener('resize', function () { self.resize(); });
+  };
+  function inside(p, b) { return p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h; }
+  G.pointerDown = function (p) {
+    this.lastInput = this.t;
+    if (this.state === 'draw') {
+      if (inside(p, PAD)) { this.cur = [{ x: p.x, y: p.y }]; this.strokes.push(this.cur); return; }
+      if (this.hasInk() && inside(p, FLY_BTN)) return this.launch();
+      if (inside(p, CLEAR_BTN)) { this.strokes = []; return; }
+    } else if (this.state === 'fly') {
+      this.holding = true;
+    } else if (this.state === 'land' && this.stateT > 1.2) {
+      if (inside(p, AGAIN_BTN) || this.stateT > 2) this.reset();
+    }
+  };
+  G.pointerMove = function (p) {
+    if (this.state === 'draw' && this.cur) {
+      var q = { x: Math.max(PAD.x, Math.min(PAD.x + PAD.w, p.x)), y: Math.max(PAD.y, Math.min(PAD.y + PAD.h, p.y)) };
+      var l = this.cur[this.cur.length - 1];
+      if (Math.hypot(q.x - l.x, q.y - l.y) > 4) { this.cur.push(q); if (this.cur.length % 6 === 0) AU.pen(); }
+      this.lastInput = this.t;
+    }
+  };
+  G.pointerUp = function () { this.cur = null; this.holding = false; };
+  G.hasInk = function () { return this.strokes.some(function (s) { return s.length > 2; }); };
+
+  // ---------- flow ----------
+  G.setState = function (s) { this.state = s; this.stateT = 0; };
+  G.launch = function () {
+    if (!this.hasInk()) return;
+    var body = A.makeBody(this.strokes, { minSize: 70 });
+    if (!body || body.error) {
+      AU.refuse();
+      this.msg = !body || body.error === 'tiny' ? 'Draw it bigger!' : "That's a stick. Give it some shape!";
+      this.msgT = 2.4;
+      return;
+    }
+    this.body = body; this.seed = (this.sky.count + 1) * 7919 + this.strokes.length;
+    this.readCaption = caption(body.stats, body);
+    this.setState('read');
+  };
+  G.startFlight = function () {
+    var self = this;
+    this.holdLog = [];
+    // fly step by step in real time so the player's holds steer it; record holds for replay
+    this.sim = A.createFlight(this.body, { seed: this.seed });
+    this.cloudShown = 1; this.trail = []; this.warmShown = false;
+    AU.launch();
+    this.setState('fly');
+  };
+  G.finish = function () {
+    var f = this.sim.result();
+    this.flight = f;
+    var name = this.name || '';
+    this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, name: name });
+    this.ambient = this.makeAmbient();
+    AU.land(); setTimeout(function () { AU.result(f.cloud); }, 400);
+    this.setState('land');
+  };
+  G.reset = function () { this.strokes = []; this.body = null; this.sim = null; this.flight = null; this.setState('draw'); };
+
+  // ---------- update ----------
+  G.update = function (dt) {
+    this.t += dt; this.stateT += dt; if (this.msgT > 0) this.msgT -= dt;
+    this.ambient.forEach(function (g) { g.x -= g.v * dt; if (g.x < -120) g.x = W + 120; });
+    if (this.state === 'read' && this.stateT > 2.2) this.startFlight();
+    if (this.state === 'fly') {
+      var steps = Math.round(dt / A.P.dt), st;
+      for (var i = 0; i < steps && !this.sim.done; i++) st = this.sim.step(this.holding);
+      st = this.sim.st;
+      if (this.stateT % 0.05 < dt) this.trail.push({ x: st.x, y: st.y });
+      if (this.trail.length > 200) this.trail.shift();
+      var c = A.cloudFor(st.x);
+      if (c > this.cloudShown) { this.cloudShown = c; AU.cloud(c); this.pops.push({ text: 'CLOUD ' + c + '!', t: 0 }); }
+      if (A.thermalAt(st.x, st.y, this.seed) > 1 && !this.inWarm) { this.inWarm = true; AU.warm(); }
+      else if (A.thermalAt(st.x, st.y, this.seed) <= 1) this.inWarm = false;
+      if (this.sim.done) this.finish();
+    }
+    this.pops.forEach(function (p) { p.t += dt; });
+    this.pops = this.pops.filter(function (p) { return p.t < 1.4; });
+    if (this.state === 'land' && this.stateT > 14) this.reset();
+    if (this.state === 'draw' && this.hasInk() && this.t - this.lastInput > 45) this.strokes = [];
+  };
+
+  function caption(s, body) {
+    if (body.slim > 0.75 && s.drag < 0.35) return 'Long and slim: a real wing!';
+    if (s.drag > 0.6) return 'Lots of edges: it will brake hard.';
+    if (body.slim < 0.25) return 'Round and puffy: it will float down.';
+    if (s.lift > 0.6) return 'Nice wing! Watch it glide.';
+    return 'A wobbly flyer. Hold to pull up!';
+  }
+
+  // ---------- render ----------
+  G.resize = function () {
+    var dpr = root.devicePixelRatio || 1, w = root.innerWidth || W, h = root.innerHeight || H;
+    this.c.width = Math.round(w * dpr); this.c.height = Math.round(h * dpr);
+    this.scale = Math.min(this.c.width / W, this.c.height / H);
+    this.ox = (this.c.width - W * this.scale) / 2; this.oy = (this.c.height - H * this.scale) / 2;
+  };
+  G.render = function () {
+    var x = this.ctx;
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.fillStyle = '#0b2a5c'; x.fillRect(0, 0, this.c.width, this.c.height);
+    x.setTransform(this.scale, 0, 0, this.scale, this.ox, this.oy);
+    x.save(); x.beginPath(); x.rect(0, 0, W, H); x.clip();
+    if (this.state === 'draw') this.drawScreen(x);
+    else this.flightScreen(x);
+    x.restore();
+  };
+
+  function skyGradient(x, warm) {
+    var g = x.createLinearGradient(0, 0, 0, H);
+    if (warm) { g.addColorStop(0, '#2a3f8f'); g.addColorStop(0.55, '#f59e7a'); g.addColorStop(1, '#ffe3a3'); }
+    else { g.addColorStop(0, '#0d3b8c'); g.addColorStop(0.5, '#2c9be0'); g.addColorStop(1, '#bfe8ff'); }
+    x.fillStyle = g; x.fillRect(0, 0, W, H);
+  }
+  // paper-cut cloud: stacked puffs with a soft offset shadow (looks like layered card)
+  function puff(x, cx, cy, r, color, shadow) {
+    var bumps = [[-1.1, 0.25, 0.65], [-0.45, -0.15, 0.85], [0.35, -0.3, 1], [1.05, 0.1, 0.7], [0, 0.35, 0.9]];
+    if (shadow !== false) {
+      x.fillStyle = 'rgba(10,40,90,0.16)';
+      x.beginPath(); bumps.forEach(function (b) { x.moveTo(cx + b[0] * r + 10 + b[2] * r, cy + b[1] * r + 12); x.arc(cx + b[0] * r + 10, cy + b[1] * r + 12, b[2] * r, 0, Math.PI * 2); }); x.fill();
+    }
+    x.fillStyle = color;
+    x.beginPath(); bumps.forEach(function (b) { x.moveTo(cx + b[0] * r + b[2] * r, cy + b[1] * r); x.arc(cx + b[0] * r, cy + b[1] * r, b[2] * r, 0, Math.PI * 2); }); x.fill();
+  }
+  function seaOfClouds(x, offset, y, color, r, gap) {
+    for (var i = -1; i < W / gap + 2; i++) {
+      var cx = i * gap - (offset % gap);
+      puff(x, cx, y + Math.sin((i + Math.floor(offset / gap)) * 1.7) * 14, r, color, true);
+    }
+    x.fillStyle = color; x.fillRect(0, y + r * 0.4, W, H);
+  }
+  function text(x, s, px, py, size, color, align, weight) {
+    x.font = (weight || 'bold') + ' ' + size + 'px ' + FONT;
+    x.textAlign = align || 'left'; x.textBaseline = 'middle'; x.fillStyle = color; x.fillText(s, px, py);
+  }
+  function roundRect(x, b, r) {
+    x.beginPath(); x.moveTo(b.x + r, b.y); x.arcTo(b.x + b.w, b.y, b.x + b.w, b.y + b.h, r); x.arcTo(b.x + b.w, b.y + b.h, b.x, b.y + b.h, r);
+    x.arcTo(b.x, b.y + b.h, b.x, b.y, r); x.arcTo(b.x, b.y, b.x + b.w, b.y, r); x.closePath();
+  }
+  function card(x, b, fill, shadow) {
+    x.fillStyle = 'rgba(8,30,70,0.25)'; roundRect(x, { x: b.x + 8, y: b.y + 12, w: b.w, h: b.h }, 28); x.fill();
+    x.fillStyle = fill; roundRect(x, b, 28); x.fill();
+  }
+  // a glider from its outline (body coordinates, metres around centre of mass)
+  function drawGlider(x, outline, cx, cy, ang, size, opts) {
+    opts = opts || {};
+    x.save(); x.translate(cx, cy); x.rotate(-ang);
+    x.lineJoin = 'round'; x.lineCap = 'round';
+    outline.forEach(function (l) {
+      var pts = l.map(function (p) { return Array.isArray(p) ? { x: p[0], y: p[1] } : p; });
+      x.beginPath();
+      pts.forEach(function (p, i) { var px = p.x * size, py = -p.y * size; if (i) x.lineTo(px, py); else x.moveTo(px, py); });
+      var a = pts[0], b = pts[pts.length - 1], closed = Math.hypot(a.x - b.x, a.y - b.y) < 0.18;
+      if (closed) { x.closePath(); if (opts.fill !== false) { x.fillStyle = opts.fill || PAPER; x.fill(); } }
+      x.strokeStyle = opts.ink || INK; x.lineWidth = opts.width || Math.max(2, size * 0.05); x.stroke();
+    });
+    x.restore();
+  }
+
+  G.makeAmbient = function () {
+    var fl = this.sky.flights.slice(-24), out = [];
+    var rng = root.DTF.rng.createRng('ambient' + this.sky.count);
+    fl.forEach(function (f, i) { out.push({ o: f.o, c: f.c, name: f.name, x: rng.range(0, W), y: rng.range(40, 160), v: rng.range(14, 40), s: rng.range(60, 90), a: rng.range(-0.15, 0.15) }); });
+    return out;
+  };
+  G.drawAmbient = function (x, alpha, labels) {
+    var self = this;
+    x.save(); x.globalAlpha = alpha;
+    this.ambient.forEach(function (g) {
+      drawGlider(x, g.o, g.x, g.y + Math.sin(self.t * 0.8 + g.x * 0.01) * 10, g.a, g.s, { fill: 'rgba(255,255,255,0.85)', ink: 'rgba(19,40,74,0.6)', width: 2.5 });
+      if (labels) text(x, 'Cloud ' + g.c, g.x, g.y + g.s * 0.6, 22, 'rgba(255,255,255,0.95)', 'center');
+    });
+    x.restore();
+  };
+
+  G.drawScreen = function (x) {
+    skyGradient(x, this.sky.sunrise);
+    seaOfClouds(x, this.t * 20, 1040, '#e8f6ff', 80, 220);
+    this.drawAmbient(x, 0.85, true);
+    // title block
+    text(x, 'DRAWN', 110, 230, 150, '#ffffff', 'left', '900');
+    text(x, 'TO FLY', 110, 380, 150, GOLD, 'left', '900');
+    text(x, 'Draw anything.', 116, 530, 58, '#ffffff', 'left');
+    text(x, 'It flies as far as', 116, 605, 50, 'rgba(255,255,255,0.9)', 'left', '600');
+    text(x, 'its shape lets it.', 116, 665, 50, 'rgba(255,255,255,0.9)', 'left', '600');
+    this.drawClimb(x, 116, 740);
+    // pad
+    card(x, PAD, PAPER);
+    x.fillStyle = 'rgba(19,40,74,0.08)';
+    for (var gx = PAD.x + 40; gx < PAD.x + PAD.w; gx += 40) for (var gy = PAD.y + 40; gy < PAD.y + PAD.h; gy += 40) { x.beginPath(); x.arc(gx, gy, 2.5, 0, Math.PI * 2); x.fill(); }
+    if (!this.hasInk()) {
+      var bob = Math.sin(this.t * 3) * 10;
+      text(x, 'Draw here', PAD.x + PAD.w / 2, PAD.y + PAD.h / 2 - 30 + bob, 64, 'rgba(19,40,74,0.35)', 'center');
+      text(x, 'a potato? a cat? your name?', PAD.x + PAD.w / 2, PAD.y + PAD.h / 2 + 50, 34, 'rgba(19,40,74,0.3)', 'center', '600');
+      // demo finger path
+      var k = (this.t % 3) / 3, px = PAD.x + 220 + Math.cos(k * 6.28) * 160, py = PAD.y + 470 + Math.sin(k * 6.28) * 50;
+      x.fillStyle = 'rgba(19,40,74,0.25)'; x.beginPath(); x.arc(px, py, 16, 0, 6.28); x.fill();
+    }
+    x.lineJoin = 'round'; x.lineCap = 'round'; x.strokeStyle = INK; x.lineWidth = 9;
+    this.strokes.forEach(function (s) { x.beginPath(); s.forEach(function (p, i) { if (i) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y); }); x.stroke(); });
+    // buttons
+    var ready = this.hasInk();
+    card(x, FLY_BTN, ready ? GOLD : 'rgba(255,255,255,0.35)');
+    text(x, ready ? 'FLY!' : 'draw first', FLY_BTN.x + FLY_BTN.w / 2, FLY_BTN.y + FLY_BTN.h / 2, ready ? 76 : 44, ready ? INK : 'rgba(19,40,74,0.5)', 'center', '900');
+    if (ready) { card(x, CLEAR_BTN, 'rgba(255,255,255,0.85)'); text(x, 'Clear', CLEAR_BTN.x + CLEAR_BTN.w / 2, CLEAR_BTN.y + CLEAR_BTN.h / 2, 44, INK, 'center'); }
+    if (this.msgT > 0) {
+      var mb = { x: PAD.x + 90, y: PAD.y + PAD.h / 2 - 70, w: PAD.w - 180, h: 140 };
+      card(x, mb, '#ff6b5e'); text(x, this.msg, mb.x + mb.w / 2, mb.y + mb.h / 2, 46, '#ffffff', 'center');
+    }
+  };
+  G.drawClimb = function (x, px, py) {
+    var s = this.sky, k = Math.min(1, s.climb / SKY.SUNRISE);
+    text(x, s.sunrise ? 'Today the booth broke through to the sunrise!' : "Today's sky: " + s.count + (s.count === 1 ? ' flight' : ' flights'), px, py, 34, '#ffffff', 'left', '600');
+    var b = { x: px, y: py + 34, w: 760, h: 34 };
+    x.fillStyle = 'rgba(255,255,255,0.25)'; roundRect(x, b, 17); x.fill();
+    x.fillStyle = GOLD; roundRect(x, { x: b.x, y: b.y, w: Math.max(34, b.w * k), h: b.h }, 17); x.fill();
+    text(x, s.sunrise ? 'Sunrise reached' : 'Together to the sunrise above Cloud 9: ' + Math.round(k * 100) + '%', px, py + 108, 28, 'rgba(255,255,255,0.85)', 'left', '600');
+  };
+
+  G.camera = function () {
+    var st = this.sim ? this.sim.st : { x: 0, y: A.P.cliffHeight };
+    var gx = this.state === 'read' ? 0 : st.x, gy = this.state === 'read' ? A.P.cliffHeight : st.y;
+    var cy = Math.max(22, Math.min(gy, 70));
+    return { x: gx - (W * 0.36) / PX, y: cy + (H * 0.5) / PX };   // world coords of the screen's top-left
+  };
+  G.flightScreen = function (x) {
+    var self = this, cam = this.camera();
+    function sx(wx) { return (wx - cam.x) * PX; }
+    function sy(wy) { return (cam.y - wy) * PX; }
+    skyGradient(x, this.sky.sunrise);
+    // far parallax clouds
+    for (var i = 0; i < 9; i++) { var fx = ((i * 330 - cam.x * PX * 0.15) % (W + 400) + W + 400) % (W + 400) - 200; puff(x, fx, 160 + (i % 3) * 90, 40 + (i % 2) * 20, 'rgba(255,255,255,0.45)', false); }
+    if (this.state !== 'read') this.drawAmbient(x, 0.22, false);
+    // cloud milestones: a tall cloud gate with its number
+    if (this.state !== 'read') A.LAYERS.forEach(function (d, i) {
+      if (i === 0) return;
+      var gx = sx(d); if (gx < -300 || gx > W + 300) return;
+      var passed = self.sim && self.sim.st.x >= d;
+      x.fillStyle = passed ? 'rgba(255,201,77,0.18)' : 'rgba(255,255,255,0.12)'; x.fillRect(gx - 6, 0, 12, H);
+      puff(x, gx, 300, 62, passed ? '#ffe39a' : '#ffffff');
+      text(x, String(i + 1), gx, 292, 84, passed ? '#b8860b' : '#2c6fb7', 'center', '900');
+    });
+    // warm bubbles
+    var st = this.sim ? this.sim.st : { x: 0, y: A.P.cliffHeight };
+    A.bubblesNear(st.x + 40, this.seed).concat(A.bubblesNear(st.x, this.seed)).forEach(function (b) {
+      var bx = sx(b.x), by = sy(b.y), r = b.r * PX;
+      if (bx < -r || bx > W + r) return;
+      var g = x.createRadialGradient(bx, by, 0, bx, by, r);
+      g.addColorStop(0, 'rgba(255,214,102,0.55)'); g.addColorStop(1, 'rgba(255,214,102,0)');
+      x.fillStyle = g; x.beginPath(); x.arc(bx, by, r, 0, 6.28); x.fill();
+      x.strokeStyle = 'rgba(255,240,200,0.7)'; x.lineWidth = 3;
+      for (var k = 0; k < 5; k++) { var yy = by + r * 0.6 - ((self.t * 60 + k * 37) % (r * 1.2)); var xx = bx + (k - 2) * r * 0.25; x.beginPath(); x.moveTo(xx, yy); x.lineTo(xx, yy - 22); x.stroke(); }
+    });
+    // the cliff
+    var cliffX = sx(0), top = sy(A.P.cliffHeight);
+    x.fillStyle = '#eef8ff'; x.fillRect(cliffX - 2000, top + 40, 1930, H);
+    for (var cy2 = top + 40; cy2 < H + 80; cy2 += 120) puff(x, cliffX - 90, cy2, 64, cy2 === top + 40 ? '#ffffff' : '#eef8ff', false);
+    puff(x, cliffX - 120, top + 10, 70, '#ffffff'); puff(x, cliffX - 330, top + 30, 80, '#ffffff');
+    // trail
+    if (this.trail && this.trail.length > 1) {
+      x.strokeStyle = 'rgba(255,255,255,0.75)'; x.lineWidth = 5; x.setLineDash([14, 14]); x.beginPath();
+      this.trail.forEach(function (p, i) { if (i) x.lineTo(sx(p.x), sy(p.y)); else x.moveTo(sx(p.x), sy(p.y)); });
+      x.stroke(); x.setLineDash([]);
+    }
+    // glider
+    var gxw = this.state === 'read' ? 0 : st.x, gyw = this.state === 'read' ? A.P.cliffHeight + 1.5 : st.y, ang = this.state === 'read' ? 0 : st.a;
+    var gsx = sx(gxw), gsy = sy(gyw);
+    x.save(); x.globalAlpha = 0.25; drawGlider(x, this.body.outline, gsx + 12, gsy + 18, ang, GLIDER_SCALE * PX, { fill: '#0b2a5c', ink: '#0b2a5c' }); x.restore();
+    drawGlider(x, this.body.outline, gsx, gsy, ang, GLIDER_SCALE * PX);
+    if (this.holding && this.state === 'fly') { x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 4; for (var w = 0; w < 3; w++) { x.beginPath(); x.moveTo(gsx - 80 - w * 18, gsy + 30 + w * 14); x.lineTo(gsx - 140 - w * 18, gsy + 40 + w * 14); x.stroke(); } }
+    // cloud sea (the ground)
+    seaOfClouds(x, cam.x * PX, sy(0) - 30, '#ffffff', 80, 200);
+    this.hud(x, st);
+    if (this.state === 'land') this.resultCard(x);
+  };
+  G.hud = function (x, st) {
+    if (this.state === 'read') {
+      var s = this.body.stats, b = { x: 760, y: 90, w: 800, h: 330 };
+      card(x, b, 'rgba(255,250,240,0.96)');
+      text(x, this.readCaption, b.x + b.w / 2, b.y + 60, 46, INK, 'center');
+      [['LIFT', s.lift, '#2fb36b'], ['DRAG', s.drag, '#ff6b5e'], ['BALANCE', s.balance, '#2c9be0']].forEach(function (r, i) {
+        var y = b.y + 135 + i * 62, k = Math.min(1, 0.15 + 0.85 * r[1]);
+        text(x, r[0], b.x + 60, y, 34, INK, 'left');
+        x.fillStyle = 'rgba(19,40,74,0.12)'; roundRect(x, { x: b.x + 280, y: y - 16, w: 460, h: 32 }, 16); x.fill();
+        x.fillStyle = r[2]; roundRect(x, { x: b.x + 280, y: y - 16, w: 460 * k * Math.min(1, this.stateT / 0.8), h: 32 }, 16); x.fill();
+      }, this);
+      text(x, 'Hold anywhere to pull up', W / 2, 1010, 44, '#ffffff', 'center');
+      return;
+    }
+    var c = A.cloudFor(st.x);
+    card(x, { x: 40, y: 36, w: 400, h: 150 }, 'rgba(255,250,240,0.95)');
+    text(x, 'CLOUD ' + c, 80, 100, 78, '#2c6fb7', 'left', '900');
+    text(x, Math.round(st.x) + ' m', 82, 158, 34, INK, 'left', '600');
+    if (this.state === 'fly') {
+      var nb = A.nextBubble(st.x, this.seed);
+      if (this.stateT < 3.5) text(x, 'Hold anywhere to pull up', W / 2, 1010, 44, '#ffffff', 'center');
+      else if (nb && nb.x - st.x < 30 && nb.x > st.x) text(x, 'Warm air ahead! Fly through it to climb', W / 2, 1010, 42, GOLD, 'center');
+    }
+    this.pops.forEach(function (p) {
+      var k = p.t / 1.4, s = 1 + 0.4 * Math.sin(Math.min(1, k * 3) * Math.PI);
+      x.save(); x.globalAlpha = 1 - k * k; x.translate(W / 2, 330 - k * 60); x.scale(s, s);
+      text(x, p.text, 0, 0, 110, GOLD, 'center', '900'); x.restore();
+    });
+  };
+  G.resultCard = function (x) {
+    if (this.stateT < 0.6) return;
+    var f = this.flight, b = { x: 460, y: 150, w: 1000, h: 820 };
+    x.fillStyle = 'rgba(8,30,70,' + Math.min(0.45, (this.stateT - 0.6)) + ')'; x.fillRect(0, 0, W, H);
+    card(x, b, PAPER);
+    text(x, 'Your drawing flew to', b.x + b.w / 2, b.y + 80, 48, INK, 'center', '600');
+    text(x, 'CLOUD ' + f.cloud, b.x + b.w / 2, b.y + 200, 170, '#2c6fb7', 'center', '900');
+    drawGlider(x, this.body.outline, b.x + b.w / 2, b.y + 410, 0, 200);
+    text(x, Math.round(f.distance) + ' m in ' + f.time.toFixed(1) + ' s', b.x + b.w / 2, b.y + 560, 44, INK, 'center', '600');
+    text(x, 'It now flies in today\'s sky with ' + (this.sky.count - 1) + ' others.', b.x + b.w / 2, b.y + 625, 34, 'rgba(19,40,74,0.75)', 'center', '600');
+    card(x, AGAIN_BTN, GOLD); text(x, 'Draw again', AGAIN_BTN.x + AGAIN_BTN.w / 2, AGAIN_BTN.y + AGAIN_BTN.h / 2, 56, INK, 'center', '900');
+    if (this.justRose) text(x, 'Your flight broke the booth through to the sunrise!', W / 2, 110, 46, GOLD, 'center', '900');
+  };
+
+  // ---------- loop ----------
+  G.frame = function (now) {
+    var dt = this.last ? Math.min(0.05, (now - this.last) / 1000) : 1 / 60;
+    this.last = now;
+    this.update(dt); this.render();
+  };
+
+  function boot() {
+    var c = document.getElementById('game');
+    var g = new Game(c);
+    root.DTF.game = g;
+    (function loop(now) { g.frame(now); root.requestAnimationFrame(loop); })(root.performance.now());
+    return g;
+  }
+  root.DTF.boot = boot; root.DTF.Game = Game;
+})(window);
+
+</script>
+<script>if (!window.__headless) DTF.boot();</script>
+</body>
+</html>

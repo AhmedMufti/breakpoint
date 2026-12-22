@@ -1,0 +1,39 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { load } = require('../tools/harness.js');
+
+function draw(h, pts) {
+  const c = h.win.document.getElementById('game');
+  const ev = (type, p) => c.dispatchEvent(new h.win.MouseEvent(type, { bubbles: true, clientX: p.x, clientY: p.y }));
+  ev('pointerdown', pts[0]); pts.slice(1).forEach(p => ev('pointermove', p)); ev('pointerup', pts[pts.length - 1]);
+}
+function oval(cx, cy, rx, ry) { const p = []; for (let i = 0; i <= 40; i++) { const a = i / 40 * Math.PI * 2; p.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry }); } return p; }
+
+test('draw -> read -> fly -> land -> joins the sky, with no errors', () => {
+  const h = load(); const g = h.game;
+  const before = g.sky.count;
+  draw(h, oval(1400, 510, 250, 120));
+  assert.ok(g.hasInk());
+  g.launch(); assert.strictEqual(g.state, 'read');
+  for (let t = 0; t < 40000 && g.state !== 'land'; t += 16) h.step(16);
+  assert.strictEqual(g.state, 'land');
+  assert.ok(g.flight.cloud >= 3, 'cloud ' + g.flight.cloud);
+  assert.strictEqual(g.sky.count, before + 1);
+  assert.deepStrictEqual(h.errors, []);
+});
+
+test('a stick is refused with a friendly message and stays on the draw screen', () => {
+  const h = load(); const g = h.game;
+  draw(h, [{ x: 1100, y: 300 }, { x: 1400, y: 500 }, { x: 1700, y: 700 }]);
+  g.launch();
+  assert.strictEqual(g.state, 'draw');
+  assert.match(g.msg, /stick/);
+});
+
+test('holding through warm air never makes a flight shorter on average', () => {
+  const aero = require('../src/aero.js'), lab = require('../tools/flightlab.js');
+  const { all } = lab.run(260);
+  const plain = all.reduce((a, r) => a + r.d, 0), skilled = all.reduce((a, r) => a + r.dSkill, 0);
+  assert.ok(skilled >= plain, `${skilled} vs ${plain}`);
+});

@@ -6,7 +6,9 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "lab": "node tools/flightlab.js"
+    "lab": "node tools/flightlab.js",
+    "build": "node tools/build-single.js",
+    "frames": "node tools/frames.js"
   },
   "devDependencies": {
     "jsdom": "^24.1.0",
