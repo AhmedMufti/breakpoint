@@ -9,7 +9,7 @@
 
   var G = 9.81;
   var P = {
-    cliffHeight: 40,      // m
+    cliffHeight: 60,      // m
     launchSpeed: 14,      // m/s
     dt: 1 / 120,
     maxTime: 25,          // s
@@ -261,6 +261,8 @@
     var r1 = (h % 1000) / 1000, r2 = ((h >>> 10) % 1000) / 1000;
     var bx = T.start + cell * T.every + T.every * (0.2 + 0.6 * r1);
     // bubbles sit around the path a plain glide would take, some a little above it (reach them by pulling up)
+    // keep clear of the numbered signposts so the two never overlap on screen
+    for (var q = 1; q < LAYERS.length; q++) if (Math.abs(bx - LAYERS[q]) < 15) bx = LAYERS[q] + (bx < LAYERS[q] ? -15 : 15);
     var by = Math.max(5, P.cliffHeight - bx * T.slope + T.low + (T.high - T.low) * r2);
     return { x: bx, y: by, r: T.radius, lift: T.lift };
   }
@@ -331,7 +333,7 @@
   }
 
   // Sky layers: Cloud 1 at the cliff, Cloud 9 far away. Tuned with the flight lab.
-  var LAYERS = [0, 20, 32, 50, 75, 110, 160, 230, 320]; // distance in m where Cloud n starts (n = index+1)
+  var LAYERS = [0, 22, 36, 60, 95, 140, 200, 255, 320]; // distance in m where Cloud n starts (n = index+1)
   function cloudFor(d) {
     var n = 1;
     for (var i = 0; i < LAYERS.length; i++) if (d >= LAYERS[i]) n = i + 1;
