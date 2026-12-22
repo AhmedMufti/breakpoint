@@ -37,3 +37,18 @@ test('holding through warm air never makes a flight shorter on average', () => {
   const plain = all.reduce((a, r) => a + r.d, 0), skilled = all.reduce((a, r) => a + r.dSkill, 0);
   assert.ok(skilled >= plain, `${skilled} vs ${plain}`);
 });
+
+test('an idle pad replays a fan glider, and a tap goes back to drawing', () => {
+  const h = load(); const g = h.game;
+  const aero = require('../src/aero.js');
+  const pts = []; for (let i = 0; i <= 30; i++) { const a = i / 30 * 6.28; pts.push({ x: Math.cos(a) * 200, y: Math.sin(a) * 70 }); }
+  const b = aero.makeBody([pts]);
+  h.win.DTF.sky.add(g.sky, { outline: b.outline, cloud: 5, distance: 120 });
+  for (let t = 0; t < 20000 && !g.demo; t += 16) h.step(16);
+  assert.ok(g.demo, 'demo started'); assert.strictEqual(g.state, 'fly');
+  const count = g.sky.count;
+  g.pointerDown({ x: 960, y: 540 });
+  assert.strictEqual(g.state, 'draw'); assert.strictEqual(g.demo, false);
+  assert.strictEqual(g.sky.count, count, 'a replay never adds to the sky');
+  assert.deepStrictEqual(h.errors, []);
+});
