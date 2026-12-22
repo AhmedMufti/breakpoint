@@ -3,7 +3,8 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const { JSDOM } = require('jsdom');
-const { createCanvas } = require('@napi-rs/canvas');
+const { createCanvas, GlobalFonts } = require('@napi-rs/canvas');
+for (const w of [600, 700]) GlobalFonts.registerFromPath(require('path').join(__dirname, '..', 'assets', 'fonts', 'fredoka-latin-' + w + '-normal.woff2'), 'Fredoka');
 
 function load(opts) {
   opts = opts || {};

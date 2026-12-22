@@ -247,7 +247,7 @@
     var twist = Math.abs(f.tq) / (body.inertia * P.assist * 0.25 + 1e-6);
     return {
       lift: clamp01(body.kL),
-      drag: clamp01((f.cd - P.cdBody) / 0.35),
+      drag: clamp01((f.cd - P.cdBody) / 1.1),
       balance: clamp01(1 - twist),
       ld: lift / drag, weight: weight
     };
