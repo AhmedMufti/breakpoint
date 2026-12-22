@@ -12,7 +12,7 @@
     cliffHeight: 40,      // m
     launchSpeed: 14,      // m/s
     dt: 1 / 120,
-    maxTime: 40,          // s
+    maxTime: 25,          // s
     kN: 0.7,              // plate force per m (used for wobble torque only)
     wobble: 0.05,
     maxWobble: 6,         // rad/s^2
