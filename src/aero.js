@@ -1,0 +1,332 @@
+/* Drawn to Fly - turns a drawing into a glider and flies it.
+ * Pure and deterministic: same drawing + same seed + same taps = same flight.
+ * Every segment of the drawing is a little flat plate. Air hitting a plate pushes on it,
+ * so long smooth shapes glide, round blobs float down, spiky ones brake.
+ * A gentle "assist" keeps the glider pointing into the wind so scribbles fly instead of tumbling.
+ */
+(function (root) {
+  'use strict';
+
+  var G = 9.81;
+  var P = {
+    cliffHeight: 40,      // m
+    launchSpeed: 14,      // m/s
+    dt: 1 / 120,
+    maxTime: 40,          // s
+    kN: 0.7,              // plate force per m (used for wobble torque only)
+    wobble: 0.05,
+    maxWobble: 6,         // rad/s^2
+    area: 0.15,           // m^2 reference wing area of a 1 m drawing
+    clSlope: 3.0,         // lift = kL * clSlope * sin(2 * alpha)
+    stall: 0.32,          // rad
+    minLift: 0.22,        // a perfect circle still has this much wing
+    cdFront: 1.0, 
+    cdInk: 0.012,
+    cdInduced: 0.06,
+    cdBody: 0.05,
+    breeze: 5,            // m/s tailwind: draggy shapes drift with it
+    kT: 0.012,            // skin friction per m of plate
+    trim: 0.12,           // rad: assisted cruise angle of attack
+    trimHold: 0.3,        // rad: nose-up angle while the player holds
+    assist: 30,           // assist stiffness
+    damp: 7,              // angular damping
+    maxSpin: 7,           // rad/s cap
+    segments: 48,         // resample count
+    wireMass: 0.06,       // mass per metre of drawn line (capped, see inkCap)
+    inkCap: 8,
+    fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
+    thermals: { start: 20, every: 34, slope: 0.32, low: -3, high: 9, radius: 7, lift: 12 }
+  };
+
+  function len(x, y) { return Math.sqrt(x * x + y * y); }
+  function wrap(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+
+  // strokes: [[{x,y}...]...] in screen pixels, y down. Returns a body in metres, y up.
+  function resample(strokes, n) {
+    var pts = [], total = 0, i, j;
+    var lines = strokes.filter(function (s) { return s && s.length > 1; });
+    lines.forEach(function (s) {
+      for (j = 1; j < s.length; j++) total += len(s[j].x - s[j - 1].x, s[j].y - s[j - 1].y);
+    });
+    if (total <= 0) return null;
+    var out = [];
+    lines.forEach(function (s) {
+      var sl = 0;
+      for (j = 1; j < s.length; j++) sl += len(s[j].x - s[j - 1].x, s[j].y - s[j - 1].y);
+      var count = Math.max(2, Math.round(n * sl / total));
+      var step = sl / count, acc = 0, k = 1, prev = s[0], line = [{ x: s[0].x, y: -s[0].y }];
+      var need = step;
+      for (j = 1; j < s.length && k <= count; j++) {
+        var a = s[j - 1], b = s[j], d = len(b.x - a.x, b.y - a.y), pos = 0;
+        while (d - pos >= need - acc && k <= count) {
+          pos += need - acc; acc = 0;
+          var t = d > 0 ? pos / d : 0;
+          line.push({ x: a.x + (b.x - a.x) * t, y: -(a.y + (b.y - a.y) * t) });
+          k++;
+        }
+        acc += d - pos;
+      }
+      if (line.length < 2) line.push({ x: s[s.length - 1].x, y: -s[s.length - 1].y });
+      out.push(line);
+    });
+    return out;
+  }
+
+  function polyArea(p) {
+    var a = 0, cx = 0, cy = 0;
+    for (var i = 0; i < p.length; i++) {
+      var q = p[i], r = p[(i + 1) % p.length], c = q.x * r.y - r.x * q.y;
+      a += c; cx += (q.x + r.x) * c; cy += (q.y + r.y) * c;
+    }
+    a /= 2;
+    if (Math.abs(a) < 1e-9) return { area: 0, cx: 0, cy: 0 };
+    return { area: Math.abs(a), cx: cx / (6 * a), cy: cy / (6 * a) };
+  }
+
+  function makeBody(strokes, opts) {
+    opts = opts || {};
+    var lines = resample(strokes, P.segments);
+    if (!lines) return null;
+    // bounding box -> scale so the biggest side is 1 m
+    var minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
+    lines.forEach(function (l) { l.forEach(function (p) {
+      if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x;
+      if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y; }); });
+    var ext = Math.max(maxx - minx, maxy - miny);
+    if (ext <= 0) return null;
+    // friendly refusals: a dot, or a bare stick, isn't a glider
+    if (ext < (opts.minSize || 60)) return { error: 'tiny' };
+    var thin = Math.min(maxx - minx, maxy - miny) / ext;
+    var s = 1 / ext;
+    lines = lines.map(function (l) { return l.map(function (p) { return { x: (p.x - minx) * s, y: (p.y - miny) * s }; }); });
+    // closed shapes: a line whose ends meet
+    var segs = [], fills = [];
+    lines.forEach(function (l) {
+      var a = l[0], b = l[l.length - 1];
+      var closed = l.length > 4 && len(a.x - b.x, a.y - b.y) < 0.18;
+      var pa = closed ? polyArea(l) : null;
+      // outward normals for closed shapes: polygon winding sign
+      var wind = 0;
+      if (closed) { for (var q = 0; q < l.length; q++) { var u = l[q], v = l[(q + 1) % l.length]; wind += u.x * v.y - v.x * u.y; } }
+      var side = closed ? (wind > 0 ? 1 : -1) : 0;
+      for (var i = 1; i < l.length; i++) segs.push([l[i - 1], l[i], side]);
+      if (closed) {
+        segs.push([b, a, side]);
+        if (pa.area > 0.01) fills.push(pa);
+      }
+    });
+    // mass properties
+    var M = 0, mx = 0, my = 0, wire = 0;
+    segs.forEach(function (sg) { wire += len(sg[1].x - sg[0].x, sg[1].y - sg[0].y); });
+    var parts = [];
+    segs.forEach(function (sg) {
+      var L = len(sg[1].x - sg[0].x, sg[1].y - sg[0].y);
+      var m = P.wireMass * Math.min(wire, P.inkCap) * L / wire;
+      parts.push({ m: m, x: (sg[0].x + sg[1].x) / 2, y: (sg[0].y + sg[1].y) / 2 });
+    });
+    var fillArea = 0;
+    fills.forEach(function (f) {
+      fillArea += f.area;
+      parts.push({ m: P.fillMass * f.area, x: f.cx, y: f.cy, area: f.area });
+    });
+    parts.forEach(function (p) { M += p.m; mx += p.m * p.x; my += p.m * p.y; });
+    var cx = mx / M, cy = my / M, I = 0;
+    parts.forEach(function (p) {
+      var dx = p.x - cx, dy = p.y - cy;
+      I += p.m * (dx * dx + dy * dy) + (p.area ? p.m * p.area / 6 : 0);
+    });
+    M += 0.3; // every glider has a paper "spine" so tiny doodles still have weight
+    I = Math.max(I, 0.02 * M);
+    var panels = segs.map(function (sg) {
+      var dx = sg[1].x - sg[0].x, dy = sg[1].y - sg[0].y, L = len(dx, dy);
+      return { x: (sg[0].x + sg[1].x) / 2 - cx, y: (sg[0].y + sg[1].y) / 2 - cy, L: L, dx: L ? dx / L : 1, dy: L ? dy / L : 0, side: sg[2] };
+    }).filter(function (p) { return p.L > 1e-6; });
+    // outline for drawing, relative to centre of mass
+    var outline = lines.map(function (l) { return l.map(function (p) { return { x: p.x - cx, y: p.y - cy }; }); });
+    // a single straight stick (no width in any direction) is refused
+    var sxx = 0, syy = 0, sxy = 0, wsum = 0;
+    panels.forEach(function (p) { sxx += p.L * p.x * p.x; syy += p.L * p.y * p.y; sxy += p.L * p.x * p.y; wsum += p.L; });
+    sxx /= wsum; syy /= wsum; sxy /= wsum;
+    var tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+    var minor = tr / 2 - disc, major = tr / 2 + disc;
+    if (major > 0 && Math.sqrt(Math.max(0, minor) / major) < 0.06) return { error: 'stick' };
+    var body = { panels: panels, outline: outline, mass: M, inertia: I, wire: wire, fillArea: fillArea, flip: 1, spin0: 0 };
+    orient(body);
+    return body;
+  }
+
+  // Aero force and torque. The drawing is read as a wing seen from the side:
+  //  - lift comes from how long and slim it is (a circle is a poor wing, a long smooth shape a good one),
+  //  - drag comes from how tall it stands against the air (frontal height) and how much ink it has (spiky = rough),
+  //  - the twist that makes a glider wobble comes from the plate model on every drawn segment.
+  // (vx, vy) is the glider's velocity through the air; a is its angle; w its spin.
+  function aero(body, a, vx, vy, w, out) {
+    var V = len(vx, vy);
+    if (V < 1e-6) { out.fx = 0; out.fy = 0; out.tq = 0; out.alpha = 0; return out; }
+    var gam = Math.atan2(vy, vx);
+    var al = wrap(a - gam); // angle of attack; drawings fly either way up, so fold to +-90 deg
+    var flip = 1;
+    if (al > Math.PI / 2) { al -= Math.PI; } else if (al < -Math.PI / 2) { al += Math.PI; }
+    var q = 0.5 * 1.2 * V * V * P.area;
+    var aal = Math.abs(al);
+    var cl = body.kL * P.clSlope * Math.sin(2 * al);
+    if (aal > P.stall) cl *= Math.max(0.35, 1 - (aal - P.stall) * 2.2);
+    var h = frontal(body, al);
+    var cd = P.cdFront * h * (0.2 + 0.8 * (1 - body.slim)) + P.cdInk * body.ink + P.cdInduced * cl * cl + P.cdBody;
+    var L = q * cl, D = q * cd;
+    // drag opposes motion, lift is perpendicular to it (rotate velocity direction by +90)
+    var ux = vx / V, uy = vy / V;
+    out.fx = -D * ux - L * uy;
+    out.fy = -D * uy + L * ux;
+    // wobble torque from the plate model (scaled down: personality, not chaos)
+    var c = Math.cos(a), sn = Math.sin(a), tq = 0, ps = body.panels;
+    for (var i = 0; i < ps.length; i++) {
+      var p = ps[i];
+      var rx = c * p.x - sn * p.y, ry = sn * p.x + c * p.y;
+      var dx = c * p.dx - sn * p.dy, dy = sn * p.dx + c * p.dy;
+      var nx = dy, ny = -dx;
+      var px_ = vx - w * ry, py_ = vy + w * rx;
+      var Vp = len(px_, py_), vn = px_ * nx + py_ * ny;
+      var kn = P.kN * p.L * Vp * vn;
+      tq += rx * (-kn * ny) - ry * (-kn * nx);
+    }
+    out.tq = tq * P.wobble;
+    out.alpha = al; out.cl = cl; out.cd = cd;
+    return out;
+  }
+
+  // frontal height of the drawing for a given angle of attack (precomputed table)
+  function frontal(body, al) {
+    var n = body.front.length;
+    var idx = Math.round(((al + Math.PI / 2) / Math.PI) * (n - 1));
+    return body.front[Math.max(0, Math.min(n - 1, idx))];
+  }
+
+  // Hold the drawing along its long axis (its "wing"), work out its wing quality and frontal heights.
+  function orient(body) {
+    var ps = body.panels, sxx = 0, syy = 0, sxy = 0, ws = 0;
+    ps.forEach(function (p) { sxx += p.L * p.x * p.x; syy += p.L * p.y * p.y; sxy += p.L * p.x * p.y; ws += p.L; });
+    sxx /= ws; syy /= ws; sxy /= ws;
+    var phi = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    var c = Math.cos(-phi), s = Math.sin(-phi);
+    function rot(p) { var x = c * p.x - s * p.y, y = s * p.x + c * p.y; p.x = x; p.y = y; }
+    ps.forEach(function (p) { rot(p); var dx = c * p.dx - s * p.dy, dy = s * p.dx + c * p.dy; p.dx = dx; p.dy = dy; });
+    body.outline.forEach(function (l) { l.forEach(rot); });
+    // extents along and across the wing
+    var pts = [];
+    body.outline.forEach(function (l) { l.forEach(function (p) { pts.push(p); }); });
+    var minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+    pts.forEach(function (p) { if (p.x < minx) minx = p.x; if (p.x > maxx) maxx = p.x; if (p.y < miny) miny = p.y; if (p.y > maxy) maxy = p.y; });
+    var chord = maxx - minx, thick = maxy - miny;
+    var slim = 1 - Math.min(1, thick / Math.max(1e-6, chord));
+    body.chord = chord; body.thick = thick;
+    body.slim = slim;
+    body.kL = P.minLift + (1 - P.minLift) * Math.pow(slim, 0.8);
+    body.ink = Math.min(body.wire, P.inkCap);
+    // frontal height table for angles of attack -90..90 deg
+    body.front = [];
+    for (var k = 0; k < 37; k++) {
+      var al = -Math.PI / 2 + Math.PI * k / 36, ca = Math.cos(-al), sa = Math.sin(-al), lo = 1e9, hi = -1e9;
+      pts.forEach(function (p) { var y = sa * p.x + ca * p.y; if (y < lo) lo = y; if (y > hi) hi = y; });
+      body.front.push(hi - lo);
+    }
+    // nose: put the heavier end forward (that's what makes a paper dart stable)
+    var mx = 0, mw = 0;
+    ps.forEach(function (p) { mx += p.L * p.x; mw += p.L; });
+    var noseAhead = mx / mw; // ink centre relative to centre of mass along the wing
+    body.balanceOffset = noseAhead;
+    body.stats = stats(body);
+    return body;
+  }
+
+  // Honest numbers for the pre-launch read: measured from the same physics.
+  function stats(body) {
+    var f = {}, V = 12;
+    aero(body, P.trim, V, 0, 0, f);
+    var lift = f.fy, drag = Math.max(1e-3, -f.fx), weight = body.mass * G;
+    var twist = Math.abs(f.tq) / (body.inertia * P.assist * 0.25 + 1e-6);
+    return {
+      lift: clamp01(body.kL),
+      drag: clamp01((f.cd - P.cdBody) / 0.35),
+      balance: clamp01(1 - twist),
+      ld: lift / drag, weight: weight
+    };
+  }
+  function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+
+  // Warm-air bubbles: visible puffs of rising air at different heights. Fly through one and it lifts you.
+  function bubble(cell, seed) {
+    var T = P.thermals;
+    var h = (Math.imul(cell + 1, 2654435761) ^ Math.imul((seed | 0) + 7, 40503)) >>> 0;
+    var r1 = (h % 1000) / 1000, r2 = ((h >>> 10) % 1000) / 1000;
+    var bx = T.start + cell * T.every + T.every * (0.2 + 0.6 * r1);
+    // bubbles sit around the path a plain glide would take, some a little above it (reach them by pulling up)
+    var by = Math.max(5, P.cliffHeight - bx * T.slope + T.low + (T.high - T.low) * r2);
+    return { x: bx, y: by, r: T.radius, lift: T.lift };
+  }
+  function bubblesNear(x, seed) {
+    var T = P.thermals;
+    var cell = Math.floor((x - T.start) / T.every);
+    var out = [];
+    for (var c = cell - 1; c <= cell + 1; c++) if (c >= 0) out.push(bubble(c, seed));
+    return out;
+  }
+  function thermalAt(x, y, seed) {
+    var bs = bubblesNear(x, seed), up = 0;
+    for (var i = 0; i < bs.length; i++) {
+      var b = bs[i], d = len(x - b.x, y - b.y) / b.r;
+      if (d < 1) up += b.lift * (1 - d * d);
+    }
+    return up;
+  }
+  function nextBubble(x, seed) {
+    var T = P.thermals, cell = Math.max(0, Math.floor((x - T.start) / T.every));
+    for (var c = cell; c < cell + 3; c++) { var b = bubble(c, seed); if (b.x > x - 2) return b; }
+    return null;
+  }
+
+  // input(t) -> true while the player holds (flare). Returns the flight.
+  function fly(body, opts) {
+    opts = opts || {};
+    var seed = opts.seed || 1;
+    var hold = opts.hold || function () { return false; };
+    var record = opts.record !== false;
+    var st = { x: 0, y: P.cliffHeight, vx: P.launchSpeed, vy: 0.5, a: 0, w: 0, t: 0 };
+    var f = {}, path = [], maxSpinHit = 0, tumble = false, i = 0;
+    var steps = Math.round(P.maxTime / P.dt);
+    for (i = 0; i < steps; i++) {
+      var up = thermalAt(st.x, st.y, seed);
+      var ax = st.vx - P.breeze;
+      aero(body, st.a, ax, st.vy - up, st.w, f);
+      var holding = hold(st.t, st);
+      var target = Math.atan2(st.vy - up, ax) + (holding ? P.trimHold : P.trim);
+      var err = wrap(target - st.a);
+      // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
+      var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
+      var tq = body.inertia * (wob + P.assist * err - P.damp * st.w);
+      st.vx += (f.fx / body.mass) * P.dt;
+      st.vy += (f.fy / body.mass - G) * P.dt;
+      st.w += (tq / body.inertia) * P.dt;
+      if (st.w > P.maxSpin) { st.w = P.maxSpin; maxSpinHit++; }
+      if (st.w < -P.maxSpin) { st.w = -P.maxSpin; maxSpinHit++; }
+      st.x += st.vx * P.dt; st.y += st.vy * P.dt; st.a += st.w * P.dt; st.t += P.dt;
+      if (record && (i % 4 === 0)) path.push({ t: st.t, x: st.x, y: st.y, a: st.a, up: up > 0.2 });
+      if (st.y <= 0) break;
+    }
+    if (st.t <= 1.2) tumble = true;
+    return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: maxSpinHit, tumble: tumble, landed: st.y <= 0 };
+  }
+
+  // Sky layers: Cloud 1 at the cliff, Cloud 9 far away. Tuned with the flight lab.
+  var LAYERS = [0, 20, 32, 50, 75, 110, 160, 230, 320]; // distance in m where Cloud n starts (n = index+1)
+  function cloudFor(d) {
+    var n = 1;
+    for (var i = 0; i < LAYERS.length; i++) if (d >= LAYERS[i]) n = i + 1;
+    return n;
+  }
+
+  var api = { P: P, LAYERS: LAYERS, makeBody: makeBody, fly: fly, aero: aero, thermalAt: thermalAt, bubblesNear: bubblesNear, nextBubble: nextBubble, cloudFor: cloudFor, stats: stats };
+  root.DTF = root.DTF || {};
+  root.DTF.aero = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : globalThis);

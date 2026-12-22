@@ -18,7 +18,7 @@ function load(opts) {
     if (!b || b.width !== w || b.height !== h) { b = createCanvas(w, h); backing.set(el, b); }
     return b;
   };
-  const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://localhost/breakpoint/index.html',
+  const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://localhost/drawn-to-fly/index.html',
     beforeParse(win) {
       win.requestAnimationFrame = cb => { raf.push(cb); return raf.length; };
       win.performance.now = () => now;
@@ -39,8 +39,8 @@ function load(opts) {
   }
   function shot(file) { fs.writeFileSync(file, back(win.document.getElementById('game')).toBuffer('image/png')); }
   function tap(x, y) { win.document.getElementById('game').dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, clientX: x * W / 1920, clientY: y * H / 1080 })); }
-  if (!win.BP.game) win.BP.boot();
+  if (!win.DTF.game) win.DTF.boot();
   step(32);
-  return { win, BP: win.BP, get game() { return win.BP.game; }, step, shot, tap, errors };
+  return { win, DTF: win.DTF, get game() { return win.DTF.game; }, step, shot, tap, errors };
 }
 module.exports = { load };

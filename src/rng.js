@@ -1,5 +1,5 @@
-/* BREAKPOINT - deterministic random numbers (copied from Final Blow src/rng.js so the two games never drift).
- * Same seed, same numbers: a fight replays identically on every booth screen. */
+/* Drawn to Fly - deterministic random numbers (copied from Final Blow src/rng.js).
+ * Same seed, same numbers: a flight replays identically. */
 (function (root) {
   'use strict';
 
@@ -41,7 +41,7 @@
   }
 
   var api = { hashString: hashString, createRng: createRng };
-  root.BP = root.BP || {};
-  root.BP.rng = api;
+  root.DTF = root.DTF || {};
+  root.DTF.rng = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
