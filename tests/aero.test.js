@@ -45,5 +45,5 @@ test('flights end within the booth time box', () => {
   const { all } = lab.run(260);
   assert.ok(all.every(r => r.time <= aero.P.maxTime + 0.01));
   const s = lab.summary(all);
-  assert.ok(s.time50 >= 4 && s.time50 <= 15, 'median time ' + s.time50);
+  assert.ok(s.time50 >= 6 && s.time50 <= 20, 'median time ' + s.time50);
 });

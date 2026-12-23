@@ -33,6 +33,8 @@
     ringKick: 0.55,        // rad: how far a ring turns you upward
     maxSpeed: 32,
     tuck: 0.5,
+    maxDive: 0.7,         // rad
+    magnet: 16,           // m: how far ahead a ring starts pulling you in
     assist: 30,           // assist stiffness
     damp: 7,              // angular damping
     maxSpin: 7,           // rad/s cap
@@ -40,7 +42,7 @@
     wireMass: 0.06,       // mass per metre of drawn line (capped, see inkCap)
     inkCap: 8,
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
-    thermals: { start: 24, every: 38, slope: 0.3, low: -20, high: -5, radius: 8, lift: 0 }
+    thermals: { start: 24, every: 38, slope: 0.3, low: -20, high: -5, radius: 9, lift: 0 }
   };
 
   function len(x, y) { return Math.sqrt(x * x + y * y); }
@@ -267,7 +269,7 @@
     var bx = T.start + cell * T.every + T.every * (0.2 + 0.6 * r1);
     // rings sit at or below the path a plain glide would take: dive to reach them, and they fling you up
     // keep clear of the numbered signposts so the two never overlap on screen
-    for (var q = 1; q < LAYERS.length; q++) if (Math.abs(bx - LAYERS[q]) < 15) bx = LAYERS[q] + (bx < LAYERS[q] ? -15 : 15);
+    for (var q = 1; q < LAYERS.length; q++) if (Math.abs(bx - LAYERS[q]) < 15) bx = LAYERS[q] + 15;   // only ever push forward, so it can't bounce back onto the previous post
     var by = Math.max(5, P.cliffHeight - bx * T.slope + T.low + (T.high - T.low) * r2);
     return { x: bx, y: by, r: T.radius, lift: T.lift };
   }
@@ -306,7 +308,10 @@
         var vv = len(ax, st.vy - up);
         if (vv > 1e-6) { var ux_ = ax / vv, uy_ = (st.vy - up) / vv, D = -(f.fx * ux_ + f.fy * uy_); if (D > 0) { f.fx += P.tuck * D * ux_; f.fy += P.tuck * D * uy_; } }
       }
-      var target = Math.atan2(st.vy - up, ax) + (holding ? P.trimHold : P.trim);
+      var gam = Math.atan2(st.vy - up, ax);
+      // a dive steepens to about 40 degrees and holds there, so a held finger never means a vertical crash
+      var diving = holding && gam > -P.maxDive;
+      var target = gam + (diving ? P.trimHold : holding ? 0 : P.trim);
       var err = wrap(target - st.a);
       // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
       var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
@@ -316,6 +321,9 @@
       st.w += acc * P.dt;
       if (st.w > P.maxSpin) { st.w = P.maxSpin; spinHits++; }
       if (st.w < -P.maxSpin) { st.w = -P.maxSpin; spinHits++; }
+      // aim assist: a ring close ahead gently draws you toward its middle (close is enough, like most casual games)
+      var nb = nextBubble(st.x, seed);
+      if (nb && nb.x - st.x > 0 && nb.x - st.x < P.magnet && Math.abs(nb.y - st.y) < nb.r * 2.2 && !used[nb.x]) st.vy += (nb.y - st.y) * 3.2 * P.dt;
       var px0 = st.x;
       st.x += st.vx * P.dt; st.y += st.vy * P.dt; st.a += st.w * P.dt; st.t += P.dt;
       // gold rings: fly through one and it flings you upward, faster the faster you hit it
@@ -349,7 +357,7 @@
   }
 
   // Sky layers: Cloud 1 at the cliff, Cloud 9 far away. Tuned with the flight lab.
-  var LAYERS = [0, 22, 36, 60, 95, 140, 200, 255, 320]; // distance in m where Cloud n starts (n = index+1)
+  var LAYERS = [0, 22, 40, 80, 125, 185, 260, 330, 400]; // distance in m where Cloud n starts (n = index+1)
   function cloudFor(d) {
     var n = 1;
     for (var i = 0; i < LAYERS.length; i++) if (d >= LAYERS[i]) n = i + 1;

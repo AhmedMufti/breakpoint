@@ -35,12 +35,22 @@ if (shape === 'cat') { /* head + ears */ for (let i = 0; i <= 40; i++) { const a
 drawPath(pts);
 if (shape === 'cat') { drawPath([{ x: cx - 150, y: cy - 80 }, { x: cx - 120, y: cy - 230 }, { x: cx - 40, y: cy - 140 }]); drawPath([{ x: cx + 40, y: cy - 140 }, { x: cx + 120, y: cy - 230 }, { x: cx + 150, y: cy - 80 }]); }
 h.step(200); save('01-drawn');
-g.launch(); h.step(900); save('02-read');
-until(() => g.state === 'fly'); h.step(1200); save('03-flying');
-// hold through warm air if there is one
-let popped = false;
-until(() => { const st = g.sim.st, b = aero.nextBubble(st.x, g.seed); g.holding = !!(b && b.y > st.y + 1 && b.x - st.x < 30 && b.x - st.x > -3); if (g.pops.length && !popped) { popped = true; return true; } return g.state !== 'fly'; });
-h.step(250); save('04-cloud-pop');
-until(() => g.state === 'land'); h.step(1800); save('05-result');
-g.reset(); h.step(300); save('06-draw-again');
+g.launch(); h.step(1400); save('02-read');
+until(() => g.state === 'aim'); h.step(300); save('03-aim-hint');
+g.pointerDown({ x: 700, y: 500 }); g.pointerMove({ x: 470, y: 600 }); h.step(200); save('04-aim-pulled');
+g.pointerUp({ x: 470, y: 600 }); h.step(120); save('05-launch');
+// a player who aims at rings
+let ringShot = false, bannerShot = false, flyShot = false;
+until(() => {
+  const st = g.sim.st, b = aero.nextBubble(st.x, g.seed);
+  g.holding = !!(b && b.x - st.x > 0 && b.x - st.x < 50 && st.y + st.vy / Math.max(1, st.vx) * (b.x - st.x) > b.y + 1);
+  if (!flyShot && g.stateT > 1.5) { flyShot = true; h.shot(path.join(out, '06-flying.png')); console.log('wrote 06-flying'); }
+  if (!ringShot && g.sim.events.length && g.fx.boost > 0.85) { ringShot = true; h.shot(path.join(out, '07-ring-hit.png')); console.log('wrote 07-ring-hit'); }
+  if (!bannerShot && g.banner && g.banner.t > 0.3 && g.banner.n >= 3) { bannerShot = true; h.shot(path.join(out, '08-cloud-banner.png')); console.log('wrote 08-cloud-banner'); }
+  return g.state !== 'fly';
+});
+g.holding = false; console.log('rings hit', g.sim.events.length, 'cloud', g.flight && g.flight.cloud);
+h.step(300); save('09-landing-poof');
+h.step(1500); save('10-result');
+g.reset(); h.step(300); save('11-draw-again');
 if (h.errors.length) { console.error(h.errors.join('\n')); process.exitCode = 1; }
