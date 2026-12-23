@@ -44,7 +44,7 @@
     inkCap: 8,
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
     // round, chunky shapes bounce off the cloud tops (slim ones sail, round ones boing): every shape has a way to go far
-    bounce: { max: 4, base: 0.0, round: 1.0, up: 4, gain: 1.7, angle: 0.62, decay: 0.9, minUp: 4, extra: 1 },
+    bounce: { max: 5, base: 0.0, round: 1.0, up: 4, gain: 1.7, angle: 0.62, decay: 0.97, minUp: 4, heavy: 8, extra: 1, combo: 0.7 },
     thermals: { start: 24, every: 38, slope: 0.3, low: -16, high: -6, radius: 9, lift: 0 }
   };
 
@@ -313,13 +313,14 @@
       var up = thermalAt(st.x, st.y, seed);
       var ax = st.vx - P.breeze;
       aero(body, st.a, ax, st.vy - up, st.w, f);
-      if (holding) {
-        holds.push(n);
+      if (holding) holds.push(n);
+      if (holding && ax > 1) {   // slower than the tailwind there is nothing to tuck against
         // tucked in a dive: half the drag (like folding your wings), so a dive stores speed for the next ring
         var vv = len(ax, st.vy - up);
         if (vv > 1e-6) { var ux_ = ax / vv, uy_ = (st.vy - up) / vv, D = -(f.fx * ux_ + f.fy * uy_); if (D > 0) { f.fx += P.tuck * D * ux_; f.fy += P.tuck * D * uy_; } }
       }
-      var gam = Math.atan2(st.vy - up, ax);
+      // aim by the path over the ground when the breeze is faster than you, so a slow drawing never noses round backwards
+      var gam = ax > 1 ? Math.atan2(st.vy - up, ax) : Math.atan2(st.vy, Math.max(1, st.vx));
       // a dive steepens to about 40 degrees and holds there, so a held finger never means a vertical crash
       var diving = holding && gam > -P.maxDive;
       var target = gam + (diving ? P.trimHold : holding ? 0 : P.trim);
@@ -328,7 +329,7 @@
       var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
       var acc = wob + P.assist * err - P.damp * st.w;
       st.vx += (f.fx / body.mass) * P.dt;
-      st.vy += (f.fy / body.mass - G) * P.dt;
+      st.vy += (f.fy / body.mass - G - P.bounce.heavy * body.bounce * body.bounce) * P.dt;   // round ones drop like a ball
       st.w += acc * P.dt;
       if (st.w > P.maxSpin) { st.w = P.maxSpin; spinHits++; }
       if (st.w < -P.maxSpin) { st.w = -P.maxSpin; spinHits++; }
@@ -353,11 +354,13 @@
       if (st.y <= 0 && st.bounces < P.bounce.max && body.bounce > 0) {
         var B = P.bounce, sp2 = len(st.vx, st.vy);
         // a springy shape is flung off the cloud like off a trampoline: forward and up, faster if it dived in
-        var bs = Math.min(P.maxSpeed, (B.up + sp2 * B.gain) * body.bounce * Math.pow(B.decay, st.bounces));
+        // diving in (holding as you hit) is a PERFECT BOING, and perfect ones in a row build a combo
+        st.combo = holding ? (st.combo || 0) + 1 : 0;
+        var bs = Math.min(P.maxSpeed + 6 * st.combo, (B.up + sp2 * B.gain) * body.bounce * Math.pow(B.decay, st.bounces) * (1 + B.combo * st.combo));
         var upv = bs * Math.sin(B.angle);
         if (upv >= B.minUp) {
           st.y = 0.01; st.vx = Math.max(st.vx, bs * Math.cos(B.angle)); st.vy = upv; st.a = B.angle * 0.5; st.w = 0; st.bounces++; steps += Math.round(B.extra / P.dt);
-          events.push({ t: st.t, type: 'bounce', x: st.x, y: 0, speed: upv });
+          events.push({ t: st.t, type: 'bounce', x: st.x, y: 0, speed: upv, combo: st.combo });
         }
       }
       if (st.y <= 0 || n >= steps) fl.done = true;

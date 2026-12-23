@@ -44,7 +44,7 @@ g.pointerUp({ x: 470, y: 600 }); h.step(120); save('05-launch');
 let bounceShot = false, ringShot = false, bannerShot = false, flyShot = false;
 until(() => {
   const st = g.sim.st, b = aero.nextBubble(st.x, g.seed, g.body.glideSlope);
-  g.holding = (g.kind === 'bouncer' && st.y < 14 && st.vy < 0) || !!(b && b.x - st.x > 0 && b.x - st.x < 50 && st.y + st.vy / Math.max(1, st.vx) * (b.x - st.x) > b.y + 1);
+  g.holding = (g.kind === 'bouncer' && st.vy < 0) || !!(b && b.x - st.x > 0 && b.x - st.x < 50 && st.y + st.vy / Math.max(1, st.vx) * (b.x - st.x) > b.y + 1);
   const ev = g.sim.events, lb = ev.filter(e => e.type === 'bounce').pop();
   if (!bounceShot && lb && g.sim.st.t - lb.t > 0.12) { bounceShot = true; h.shot(path.join(out, '14-bounce.png')); console.log('wrote 14-bounce'); }
   if (!flyShot && g.stateT > 1.5) { flyShot = true; h.shot(path.join(out, '06-flying.png')); console.log('wrote 06-flying'); }

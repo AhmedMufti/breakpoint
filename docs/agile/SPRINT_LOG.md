@@ -39,3 +39,10 @@ Round 3 review: cold player clarity 7, want-to-play 7; judge ~15%. Fixes:
 ## Round 5 (Dec 23)
 - The booth crew's own drawings (a slim paper wing, Cloud 8, and a lumpy potato, Cloud 6) are the gold ghost for the first glider and the first bouncer of the day, so even the first fan has something to race ("Booth crew's glider · Cloud 8", "You beat the booth crew's glider!").
 - "A CLOUD9 FAN BOOTH GAME" tag on the title (words only, no logo).
+
+## Round 6 (Dec 23): bouncers can reach Cloud 9 too
+Round 5 review: judge P(top 2) about 22-28% (Idea 8, Design 7.5, Tech 7, Impact 6); cold players want-to-play 8. Biggest flaw: the title promises Cloud 9 but bouncers could not get there.
+- Bouncers fall like a ball (extra weight that grows with roundness) and a dive into the clouds is a PERFECT BOING; perfect ones in a row build a combo that bounces harder and faster (callout "PERFECT BOING x3!"). Up to 5 bounces.
+- Fixed a bug the new frames showed: a slow drawing diving while slower than the tailwind could nose round and fly backwards. Dives now aim by the path over the ground in that case.
+- Lab (1,300 drawings, skilled bot): gliders skilled Cloud 9 16%, bouncers 4% (was 0), plain Cloud 9 0% for both. Gate passes.
+- Bouncer gets its own in-flight hint ("Hold to dive at the clouds · BOING!"); collected rings burst and vanish instead of turning grey; drawings are coloured by kind (greens and blues for gliders, purples and pinks for bouncers); ghost label "To beat: Cloud n", hidden while a banner shows; ties with the crew handled; the read-screen marker swings further toward its side.
