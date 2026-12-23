@@ -44,7 +44,7 @@ for (let fi = 0; fi < frames; fi++) {
   // sky layers
   x.fillStyle = 'rgba(255,255,255,0.06)'; x.fillRect(chart.x, chart.y, chart.w, chart.h);
   aero.LAYERS.forEach((d, i) => { if (!i) return; x.strokeStyle = 'rgba(255,255,255,0.25)'; x.lineWidth = 2; x.beginPath(); x.moveTo(px(d), chart.y); x.lineTo(px(d), chart.y + chart.h); x.stroke();
-    x.fillStyle = '#ffffff'; x.font = '700 30px Fredoka'; x.textAlign = 'center'; x.fillText(String(i + 1), px(d) + (px(aero.LAYERS[i + 1] || maxD) - px(d)) / 2, chart.y - 14); });
+    x.fillStyle = '#ffffff'; x.font = '700 30px Fredoka'; x.textAlign = 'center'; x.fillText(String(i + 1), px(d) + (px(aero.LAYERS[i + 1] || maxD) - px(d)) / 2, chart.y + 36); });
   x.drawImage(trails, 0, 0);
   // the newest few flights, bright, flying now
   for (let i = Math.max(0, shown - 6); i < shown; i++) {
@@ -61,7 +61,8 @@ for (let fi = 0; fi < frames; fi++) {
   }
   x.fillStyle = '#ffffff'; x.textAlign = 'left'; x.font = '700 64px Fredoka'; x.fillText('Flight lab', 60, 110);
   x.font = '700 34px Fredoka'; x.fillStyle = '#ffd166';
-  x.fillText(shown.toLocaleString('en-US') + ' random drawings flown · ' + (shown ? (past2 / shown * 100).toFixed(0) : 0) + '% past Cloud 2 · ' + tumbles + ' tumbles', 760, 110);
+  x.fillText('2,600 random drawings thrown · ' + shown.toLocaleString('en-US') + ' flew · ' + (shown ? (past2 / shown * 100).toFixed(0) : 0) + '% past Cloud 2 · ' + tumbles + ' tumbles', 760, 110);
+  x.font = '600 24px Fredoka'; x.fillStyle = 'rgba(255,255,255,0.75)'; x.fillText('(the rest were sticks and dots, which the game asks you to redraw)', 760, 148);
   x.font = '600 26px Fredoka'; x.fillStyle = 'rgba(255,255,255,0.8)'; x.fillText('Every test run throws them all at the real physics. Green: gliders. Purple: bouncers.', 60, 1030);
   fs.writeFileSync(path.join(dir, String(fi).padStart(5, '0') + '.jpg'), cv.toBuffer('image/jpeg', 92));
 }

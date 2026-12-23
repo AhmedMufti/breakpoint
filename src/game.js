@@ -707,7 +707,7 @@
       else if (this.stateT > 0.6 && this.stateT < 3) pill(x, 'Hold to swoop down · let go to glide', W / 2, 960, 40, '#ffffff', 'rgba(8,30,70,0.55)');
     }
     if (this.banner) {
-      var bk = this.banner.t, slide = bk < 0.15 ? bk / 0.15 : bk > 0.9 ? 1 - (bk - 0.9) / 0.2 : 1;
+      var bk = this.banner.t, slide = bk < 0.06 ? bk / 0.06 : bk > 0.9 ? 1 - (bk - 0.9) / 0.2 : 1;
       x.save(); x.globalAlpha = Math.max(0, slide);
       var bg = x.createLinearGradient(0, 0, W, 0); bg.addColorStop(0, 'rgba(255,201,77,0)'); bg.addColorStop(0.2, 'rgba(255,201,77,0.95)'); bg.addColorStop(0.8, 'rgba(255,201,77,0.95)'); bg.addColorStop(1, 'rgba(255,201,77,0)');
       x.fillStyle = bg; x.fillRect(0, 230, W, 130);
