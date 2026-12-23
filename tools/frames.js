@@ -54,3 +54,7 @@ h.step(300); save('09-landing-poof');
 h.step(1500); save('10-result');
 g.reset(); h.step(300); save('11-draw-again');
 if (h.errors.length) { console.error(h.errors.join('\n')); process.exitCode = 1; }
+// the booth's sunrise finale (staff shortcut Shift+S), and the draw screen with YOU tag
+g.afterResult && (g.mineAt = true, g.mineUntil = g.t + 8, g.ambient = g.makeAmbient());
+h.step(200); save('12-draw-you-tag');
+g.startSunrise(); h.step(4500); save('13-sunrise');

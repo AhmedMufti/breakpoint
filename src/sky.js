@@ -20,7 +20,7 @@
   }
   var SUNRISE = 270; // sum of clouds reached by today's flights that breaks the sky open
   function add(s, flight) {
-    s.flights.push({ o: simplify(flight.outline), c: flight.cloud, d: Math.round(flight.distance), name: flight.name || '' });
+    s.flights.push({ o: simplify(flight.outline), c: flight.cloud, d: Math.round(flight.distance), name: flight.name || '', fill: flight.fill || '' });
     if (s.flights.length > MAX) s.flights.shift();
     s.count++; s.climb += flight.cloud; if (flight.distance > s.best) s.best = Math.round(flight.distance);
     var justRose = !s.sunrise && s.climb >= SUNRISE;
