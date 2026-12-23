@@ -41,12 +41,12 @@ function slot(file, name, big, small, sec) {
 const parts = [
   card('c1', 'Draw anything.', 'It flies the way its shape says.', 2.2), 'bouncer.mp4',
   card('c2', 'Slim ones glide. Round ones bounce.', 'same sky, two ways to reach Cloud 9', 2.4), sideBySide(),
-  slot('players.mp4', 'players', '[ PLAYER FOOTAGE: 30 s ]', 'real people drawing, laughing, scanning the QR', 30)
+  card('c3', 'A glider, start to finish', 'draw, read, slingshot, swoop, Cloud 9', 2.0), 'glider.mp4'
 ];
 if (postcard) parts.push(card('c4', 'Take your drawing home', 'scan the QR: no app, no account, no server', 2.0), still('pc', postcard, 3));
 parts.push(
   card('c5', 'Built in WebStorm with Junie', '11 tests and a flight lab on every run', 2.2),
-  slot('webstorm.mp4', 'webstorm', '[ WEBSTORM + JUNIE: 30 s ]', 'tests in the runner, Junie adds a booth feature, commit', 30),
+  slot('webstorm-recording.mp4', 'slot-webstorm', '[ WEBSTORM + JUNIE: 30 s ]', 'tests in the runner, Junie adds a booth feature, commit', 30),
   'flight-lab.mp4',
   card('c6', 'Together to the sunrise', "every flight fills the booth's bar", 2.0), 'sunrise.mp4',
   card('c7', 'Drawn to Fly', 'a booth game for Cloud9 fans', 3));
