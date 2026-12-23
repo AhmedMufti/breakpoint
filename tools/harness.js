@@ -39,9 +39,10 @@ function load(opts) {
     for (let t = 0; t < ms; t += 16) { now += 16; const q = raf; raf = []; for (const cb of q) { try { cb(now); } catch (e) { errors.push(e.stack); } } }
   }
   function shot(file) { fs.writeFileSync(file, back(win.document.getElementById('game')).toBuffer('image/png')); }
+  function jpeg() { return back(win.document.getElementById('game')).toBuffer('image/jpeg', 92); }
   function tap(x, y) { win.document.getElementById('game').dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, clientX: x * W / 1920, clientY: y * H / 1080 })); }
   if (!win.DTF.game) win.DTF.boot();
   step(32);
-  return { win, DTF: win.DTF, get game() { return win.DTF.game; }, step, shot, tap, errors };
+  return { win, DTF: win.DTF, get game() { return win.DTF.game; }, step, shot, jpeg, tap, errors };
 }
 module.exports = { load };

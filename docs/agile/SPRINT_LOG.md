@@ -46,3 +46,8 @@ Round 5 review: judge P(top 2) about 22-28% (Idea 8, Design 7.5, Tech 7, Impact 
 - Fixed a bug the new frames showed: a slow drawing diving while slower than the tailwind could nose round and fly backwards. Dives now aim by the path over the ground in that case.
 - Lab (1,300 drawings, skilled bot): gliders skilled Cloud 9 16%, bouncers 4% (was 0), plain Cloud 9 0% for both. Gate passes.
 - Bouncer gets its own in-flight hint ("Hold to dive at the clouds · BOING!"); collected rings burst and vanish instead of turning grey; drawings are coloured by kind (greens and blues for gliders, purples and pinks for bouncers); ghost label "To beat: Cloud n", hidden while a banner shows; ties with the crew handled; the read-screen marker swings further toward its side.
+
+## Video tooling (Dec 23)
+- tools/record.js records real gameplay headless at 30 fps (a drawn stroke, the slingshot pull, a player who knows the move, the result card): bouncer.mp4 (Cloud 7, 5 BOINGs), glider.mp4 (Cloud 9, 10 rings), sunrise.mp4.
+- tools/lab-montage.js turns the flight lab into a 10 s clip: drawings ticking by on the left, every flight path over the nine sky layers on the right, live counter (100% past Cloud 2, 0 tumbles).
+- tools/cut.js joins them with title cards into an 83 s draft (drawn-to-fly-draft.mp4). Still to add: the WebStorm screen recording (JetBrains proof), a voiceover or music, and ideally real people playing.
