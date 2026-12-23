@@ -45,7 +45,7 @@
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
     // round, chunky shapes bounce off the cloud tops (slim ones sail, round ones boing): every shape has a way to go far
     bounce: { max: 4, base: 0.0, round: 1.0, up: 4, gain: 1.7, angle: 0.62, decay: 0.9, minUp: 4, extra: 1 },
-    thermals: { start: 24, every: 38, slope: 0.3, low: -20, high: -5, radius: 9, lift: 0 }
+    thermals: { start: 24, every: 38, slope: 0.3, low: -16, high: -6, radius: 9, lift: 0 }
   };
 
   function len(x, y) { return Math.sqrt(x * x + y * y); }
@@ -248,6 +248,10 @@
     var noseAhead = mx / mw; // ink centre relative to centre of mass along the wing
     body.balanceOffset = noseAhead;
     body.stats = stats(body);
+    // how steeply it glides when nobody touches it (first 8 s, before the clouds): the rings are laid under this
+    var probe = createFlight(body, { record: false, noRings: true, launch: 0.85 });
+    while (!probe.done && probe.st.t < 8) probe.step(false);
+    body.glideSlope = Math.max(0.08, Math.min(0.6, (P.cliffHeight - probe.st.y) / Math.max(10, probe.st.x)));
     return body;
   }
 
@@ -268,7 +272,8 @@
   function clamp01(v) { return Math.max(0, Math.min(1, v)); }
 
   // Warm-air bubbles: visible puffs of rising air at different heights. Fly through one and it lifts you.
-  function bubble(cell, seed) {
+  // slope: how steeply this drawing glides on its own, so rings always sit a short swoop below ITS path
+  function bubble(cell, seed, slope) {
     var T = P.thermals;
     var h = (Math.imul(cell + 1, 2654435761) ^ Math.imul((seed | 0) + 7, 40503)) >>> 0;
     var r1 = (h % 1000) / 1000, r2 = ((h >>> 10) % 1000) / 1000;
@@ -276,27 +281,27 @@
     // rings sit at or below the path a plain glide would take: dive to reach them, and they fling you up
     // keep clear of the numbered signposts so the two never overlap on screen
     for (var q = 1; q < LAYERS.length; q++) if (Math.abs(bx - LAYERS[q]) < 15) bx = LAYERS[q] + 15;   // only ever push forward, so it can't bounce back onto the previous post
-    var by = Math.max(5, P.cliffHeight - bx * T.slope + T.low + (T.high - T.low) * r2);
+    var by = Math.max(9, P.cliffHeight - bx * (slope || T.slope) + T.low + (T.high - T.low) * r2);
     return { x: bx, y: by, r: T.radius, lift: T.lift };
   }
-  function bubblesNear(x, seed) {
+  function bubblesNear(x, seed, slope) {
     var T = P.thermals;
     var cell = Math.floor((x - T.start) / T.every);
     var out = [];
-    for (var c = cell - 1; c <= cell + 1; c++) if (c >= 0) out.push(bubble(c, seed));
+    for (var c = cell - 1; c <= cell + 1; c++) if (c >= 0) out.push(bubble(c, seed, slope));
     return out;
   }
   function thermalAt() { return 0; } // kept for older callers; rings act on contact, see createFlight
-  function nextBubble(x, seed) {
+  function nextBubble(x, seed, slope) {
     var T = P.thermals, cell = Math.max(0, Math.floor((x - T.start) / T.every));
-    for (var c = cell; c < cell + 3; c++) { var b = bubble(c, seed); if (b.x > x - 2) return b; }
+    for (var c = cell; c < cell + 3; c++) { var b = bubble(c, seed, slope); if (b.x > x - 2) return b; }
     return null;
   }
 
   // A flight you can step one tick at a time (the game steps it with the player's hold each frame).
   function createFlight(body, opts) {
     opts = opts || {};
-    var seed = opts.seed || 1, record = opts.record !== false;
+    var seed = opts.seed || 1, record = opts.record !== false, noRings = !!opts.noRings, slope = body.glideSlope;
     var power = opts.launch == null ? 1 : Math.max(0, Math.min(1, opts.launch));
     var v0 = P.launchMin + (P.launchSpeed - P.launchMin) * power;
     var st = { x: 0, y: P.cliffHeight, vx: v0, vy: 0.5 + 2 * power, a: 0, w: 0, t: 0, rings: 0, bounces: 0 };
@@ -328,12 +333,12 @@
       if (st.w > P.maxSpin) { st.w = P.maxSpin; spinHits++; }
       if (st.w < -P.maxSpin) { st.w = -P.maxSpin; spinHits++; }
       // aim assist: a ring close ahead gently draws you toward its middle (close is enough, like most casual games)
-      var nb = nextBubble(st.x, seed);
-      if (nb && nb.x - st.x > 0 && nb.x - st.x < P.magnet && Math.abs(nb.y - st.y) < nb.r * 2.2 && !used[nb.x]) st.vy += (nb.y - st.y) * 3.2 * P.dt;
+      var nb = noRings ? null : nextBubble(st.x, seed, slope);
+      if (nb && nb.x - st.x > 0 && nb.x - st.x < P.magnet && Math.abs(nb.y - st.y) < nb.r * 1.1 && !used[nb.x]) st.vy += (nb.y - st.y) * 3.2 * P.dt;
       var px0 = st.x;
       st.x += st.vx * P.dt; st.y += st.vy * P.dt; st.a += st.w * P.dt; st.t += P.dt;
       // gold rings: fly through one and it flings you upward, faster the faster you hit it
-      var rb = nextBubble(px0 - 1, seed);
+      var rb = noRings ? null : nextBubble(px0 - 1, seed, slope);
       if (rb && px0 < rb.x && st.x >= rb.x && Math.abs(st.y - rb.y) < rb.r && !used[rb.x]) {
         used[rb.x] = 1; st.rings++;
         var sp = Math.min(P.maxSpeed, Math.max(10, len(st.vx, st.vy)) * P.ringBoost);

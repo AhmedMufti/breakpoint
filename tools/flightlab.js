@@ -25,7 +25,7 @@ const KINDS = {
 function rider(seed, body) { // simple skilled player
   // aims: dives while its current line would pass above the next ring
   return (t, st) => { if (body && body.bounce > 0.4 && st.y < 14 && st.vy < 0) return true; // dive into the cloud tops: a faster landing bounces higher
-    const b = aero.nextBubble(st.x, seed); if (!b) return false; const dx = b.x - st.x; if (dx <= 0 || dx > 50) return false; const pred = st.y + st.vy / Math.max(1, st.vx) * dx; return pred > b.y + 1; };
+    const b = aero.nextBubble(st.x, seed, body && body.glideSlope); if (!b) return false; const dx = b.x - st.x; if (dx <= 0 || dx > 50) return false; const pred = st.y + st.vy / Math.max(1, st.vx) * dx; return pred > b.y + 1; };
 }
 function P(x, y) { return { x: x * 200 + 400, y: -y * 200 + 300 }; } // to screen pixels, y down
 function blob(r, noise, lobes, stretch) {

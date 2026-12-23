@@ -25,3 +25,13 @@ Review of round 2 (fresh cold player 8/10 clarity, 7/10 want to play; fresh judg
 - Flights play at 1.5x so the longest is under 20 s at the booth; the test now checks real seconds.
 - Fixes from the reviews: power ring labelled, rings hidden on the read screen, old drawing no longer shown on the pad, glider drawn in front of the cloud sea, landed glider no longer pokes out under the result card, booth bar wording ("% of the way to sunrise").
 - Take-home: the result card shows a QR code. Scanning it opens the game on the fan's phone with a postcard of their own glider (cloud, kind, distance, date, "Draw your own"). The glider is packed into the link's #hash, so there is no server and nothing is stored or sent anywhere. QR library: qrcode-generator (MIT, vendored in src/vendor). Checked by decoding the rendered QR (jsQR) and by a test that opens the link in a second headless page.
+
+## Round 4 (Dec 23): readable at a glance
+Round 3 review: cold player clarity 7, want-to-play 7; judge ~15%. Fixes:
+- Rings are laid a short swoop under each drawing's OWN glide path (measured in an 8 s probe flight at makeBody), so the hint "swoop into the ring" never sends a glider into a crash. Ring magnet tightened, so reaching a ring takes a dive. Lab: gliders plain median Cloud 7, skilled Cloud 8, 48 skilled Cloud 9s vs 0 plain; bouncers Cloud 6 either way, skilled reach 8+ more often.
+- Read card: one GLIDER <-> BOUNCER scale; the marker slides to where the drawing landed and that side lights up.
+- One callout at a time, none while a CLOUD banner is up; the marker the banner is announcing is hidden; no marker under the HUD box.
+- Result card: "Your BOUNCER/GLIDER flew to", distance with BOINGs and rings, rank among the same kind, one tip, QR. The sunrise line is gone.
+- Bouncer is kept above the cloud tops on screen; rings never sit below 9 m (they were hidden behind the clouds).
+- Sunrise: the flight that filled the bar leads the flock tagged YOU; "drawings" not "gliders".
+- Draw screen: subtitle now says the rule ("Slim ones glide. Round ones bounce. Reach Cloud 9!"); sky tags stay clear of the header.

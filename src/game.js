@@ -135,6 +135,7 @@
     var kd = this.kind, same = this.sky.flights.filter(function (o) { return (o.k || 'glider') === kd; });
     var better = same.filter(function (o) { return o.d < f.distance; }).length;
     this.rank = same.length ? Math.round(better / same.length * 100) : 100;
+    this.rankOf = same.length + 1; this.rankN = same.length + 1 - better;
     this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, fill: this.fill, kind: kd });
     this.tip = tipFor(this.body, f);
     // a postcard link for the fan's phone (QR on the result card); nothing leaves the booth unless they scan it
@@ -157,14 +158,15 @@
   G.startSunrise = function () {
     AU.windStop(); AU.chord();
     var fl = this.sky.flights.slice(-40), rng = root.DTF.rng.createRng('sunrise');
-    this.flock = fl.map(function (f, i) { return { o: f.o, c: f.c, fill: f.fill || FILLS[i % FILLS.length], x: -200 - rng.range(0, 1400), y: rng.range(160, 760), v: rng.range(260, 380), s: rng.range(70, 120), ph: rng.range(0, 6) }; });
+    var mine = this.justRose;   // the flight that filled the bar leads the flock, tagged YOU
+    this.flock = fl.map(function (f, i) { var me = mine && i === fl.length - 1; return { o: f.o, c: f.c, fill: f.fill || FILLS[i % FILLS.length], x: me ? -120 : -200 - rng.range(0, 1400), y: me ? 520 : rng.range(160, 760), v: me ? 300 : rng.range(260, 380), s: me ? 140 : rng.range(70, 120), ph: rng.range(0, 6), mine: me }; });
     this.setState('sunrise');
   };
   G.reset = function () { AU.windStop(); this.strokes = []; this.body = null; this.sim = null; this.flight = null; this.fx = null; this.banner = null; this.demo = false; this.lastInput = this.t; this.setState('draw'); };
   // the camera eases toward a point ahead of the glider and pulls back as it speeds up
   G.updateCamera = function (dt) {
     var st = this.sim.st, sp = Math.hypot(st.vx, st.vy);
-    var nr = A.nextBubble(st.x, this.seed), aimY = st.y;
+    var nr = A.nextBubble(st.x, this.seed, this.body.glideSlope), aimY = st.y;
     if (nr && nr.x - st.x < 70 && nr.x > st.x) aimY = (st.y * 2 + nr.y) / 3;    // keep the next ring in view
     var tx = st.x + st.vx * 0.5, ty = Math.max(this.kind === 'bouncer' && st.y < 20 ? 15 : 24, Math.min(aimY, 72));   // bouncers: sink with them to show the BOING
     if (this.state === 'land' && this.landAt) { tx = this.landAt.x + 6; ty = 22; }
@@ -190,7 +192,7 @@
     if (kindOf(body) === 'bouncer') return f.bounces ? 'Tip: hold to dive into the clouds. Faster in, bigger BOING!' : 'Tip: dive into the clouds to bounce. Rounder bounces higher!';
     if (body.ink > 4.5) return 'Tip: fewer spikes and squiggles = less drag.';
     if (!f.rings) return 'Tip: hold to swoop into the gold rings for a boost.';
-    return 'Great wing! Can you beat Cloud ' + f.cloud + '?';
+    return f.cloud < 9 ? 'Great wing! Can you reach Cloud ' + (f.cloud + 1) + '?' : 'Cloud 9! Now try a bouncer.';
   }
 
   // ---------- update ----------
@@ -239,10 +241,12 @@
       }
       if (this.sim.done) this.finish();
     }
-    if (this.banner) { this.banner.t += dt; if (this.banner.t > 1.1) this.banner = null; }
+    if (this.banner) { this.banner.t += dt; if (this.banner.t > 0.9) this.banner = null; }
     if (fx && fx.sun > 0) fx.sun += dt;
-    this.pops.forEach(function (p) { p.t += dt; });
-    this.pops = this.pops.filter(function (p) { return p.t < 1.3; });
+    // one callout at a time, and none while a CLOUD banner is up: words never pile on words
+    if (this.pops.length > 2) this.pops = this.pops.slice(-2);
+    if (this.pops.length && !this.banner) this.pops[0].t += dt;
+    if (this.pops.length && this.pops[0].t >= 1.0) this.pops.shift();
     if (this.state === 'land' && this.stateT > 14) this.afterResult();
     if (this.state === 'sunrise') { var sdt = dt; this.flock.forEach(function (g) { g.x += g.v * sdt; if (g.x > W + 200) g.x = -200; }); if (this.stateT > 12) this.reset(); }
     if (this.state === 'draw') {
@@ -250,7 +254,7 @@
       if (!this.hasInk() && this.t - this.lastInput > IDLE_DEMO && this.sky.flights.length) this.startDemo();
     }
   };
-  G.demoHold = function () { var st = this.sim.st, b = A.nextBubble(st.x, this.seed); return !!(b && b.y > st.y + 1 && b.x - st.x < 30 && b.x - st.x > -3); };
+  G.demoHold = function () { var st = this.sim.st, b = A.nextBubble(st.x, this.seed, this.body.glideSlope); return !!(b && b.y > st.y + 1 && b.x - st.x < 30 && b.x - st.x > -3); };
 
   // ---------- drawing helpers ----------
   G.resize = function () {
@@ -401,7 +405,7 @@
     this.ambient.forEach(function (g) {
       var gy = g.y + Math.sin(self.t * 0.8 + g.x * 0.01) * 10;
       glider(x, g.o, g.x, gy, g.a, g.s, { fill: g.fill, width: 3, face: labels });
-      if (labels) { x.fillStyle = 'rgba(255,255,255,0.92)'; roundRect(x, { x: g.x - 50, y: gy + g.s * 0.42, w: 100, h: 30 }, 15); x.fill(); text(x, 'Cloud ' + g.c, g.x, gy + g.s * 0.42 + 16, 22, BLUE, 'center'); }
+      if (labels && !(g.x > 1150 && g.x < 1650 && gy > 90)) { x.fillStyle = 'rgba(255,255,255,0.92)'; roundRect(x, { x: g.x - 50, y: gy + g.s * 0.42, w: 100, h: 30 }, 15); x.fill(); text(x, 'Cloud ' + g.c, g.x, gy + g.s * 0.42 + 16, 22, BLUE, 'center'); }
       if (labels && g.mine && self.t < self.mineUntil) pill(x, 'YOU', g.x - g.s * 0.9, gy, 26, INK, GOLD);
     });
     x.restore();
@@ -426,14 +430,14 @@
     cloudLayer(x, this.t * 8, 900, '#cfe9ff', 'rgba(20,70,140,0.18)', 70, 190, 1);
     cloudLayer(x, this.t * 18, 990, '#eef8ff', 'rgba(20,70,140,0.15)', 80, 230, 2);
     this.drawAmbient(x, 1, true);
-    if (this.sky.count) pill(x, 'Today\'s sky: ' + this.sky.count + (this.sky.count === 1 ? " fan's glider" : " fans' gliders"), 1400, 176, 24, INK, 'rgba(255,250,240,1)');
+    if (this.sky.count) pill(x, 'Today\'s sky: ' + this.sky.count + (this.sky.count === 1 ? ' drawing' : ' drawings'), 1400, 176, 24, INK, 'rgba(255,250,240,1)');
     // title
     x.save(); x.shadowColor = 'rgba(8,30,70,0.35)'; x.shadowOffsetY = 8; x.shadowBlur = 0;
     text(x, 'DRAWN', 104, 290, 168, '#ffffff', 'left');
     text(x, 'TO FLY', 104, 450, 168, GOLD, 'left');
     x.restore();
     text(x, 'Draw anything.', 112, 590, 62, '#ffffff', 'left');
-    text(x, 'It flies as far as its shape lets it.', 112, 662, 42, 'rgba(255,255,255,0.92)', 'left', '600', 820);
+    text(x, 'Slim ones glide. Round ones bounce. Reach Cloud 9!', 112, 662, 42, 'rgba(255,255,255,0.92)', 'left', '600', 820);
     this.drawClimb(x, { x: 104, y: 750, w: 820, h: 190 });
     // pad
     card(x, PAD, PAPER);
@@ -525,6 +529,8 @@
       if (i === 0) return;
       var gx = sx(d); if (gx < -140 || gx > W + 140) return;
       var passed = st.x >= d, top = sy(gateY(d)) - 40, rr = 62 * cam.z;
+      if (gx < 520 && top < 260) return;   // don't sit under the CLOUD n box
+      if (self.banner && self.banner.n === i + 1) return;   // the banner is saying it already
       // a soft column of mist marks the line you cross
       var mg = x.createLinearGradient(gx - 40, 0, gx + 40, 0); mg.addColorStop(0, 'rgba(255,255,255,0)'); mg.addColorStop(0.5, passed ? 'rgba(255,226,150,0.35)' : 'rgba(255,255,255,0.28)'); mg.addColorStop(1, 'rgba(255,255,255,0)');
       x.fillStyle = mg; x.fillRect(gx - 40, top, 80, H);
@@ -533,7 +539,7 @@
     });
     // gold rings (dive into them; they fling you up)
     var seen = {};
-    A.bubblesNear(st.x + 60, this.seed).concat(A.bubblesNear(st.x + 20, this.seed), A.bubblesNear(st.x, this.seed)).forEach(function (b) {
+    A.bubblesNear(st.x + 60, this.seed, this.body.glideSlope).concat(A.bubblesNear(st.x + 20, this.seed, this.body.glideSlope), A.bubblesNear(st.x, this.seed, this.body.glideSlope)).forEach(function (b) {
       if (reading || seen[b.x]) return; seen[b.x] = 1;
       var bx = sx(b.x), by = sy(b.y), rh = b.r * px, rw = rh * 0.42;
       if (bx < -rh || bx > W + rh) return;
@@ -567,7 +573,7 @@
       if (!this.fx.passedGhost && apart && gx2 > 0 && gx2 < W) pill(x, 'Best ' + this.ghost.kind + ' today · Cloud ' + this.ghost.cloud, gx2, gy2 - 110, 26, INK, 'rgba(255,226,150,0.95)');
     }
     // the glider (pulled back on the slingshot while aiming)
-    var gsx = sx(st.x), gsy = sy(st.y), ang = st.a || 0, size = GLIDER_SCALE * px;
+    var gsx = sx(st.x), gsy = this.state === 'fly' ? Math.min(sy(st.y), sy(0) - GLIDER_SCALE * px * 0.3) : sy(st.y), ang = st.a || 0, size = GLIDER_SCALE * px;
     if (reading) size *= Math.min(1, 0.6 + this.stateT);
     var sqx = 1, sqy = 1;
     if (this.state === 'aim') {
@@ -646,17 +652,18 @@
       card(x, b, PAPER);
       text(x, this.readCaption, b.x + b.w / 2, b.y + 62, 48, INK, 'center', '700', b.w - 60);
       var bk = this.kind === 'bouncer';
-      var rows = [['GLIDE', s.lift, '#2fb36b', 'slim = sails far', s.lift], ['BOUNCE', s.bounce, '#a35cff', 'round = springs', s.bounce], ['DRAG', s.drag, '#ff6b5e', 'spiky = slower', 1 - s.drag]];
-      var worst = bk ? 1 : 0;
-      rows.forEach(function (r, i) {
-        var y = b.y + 145 + i * 64, fill = Math.min(1, Math.max(0, (this.stateT - 0.25 * i) / 0.5));
-        var kk = Math.min(1, 0.15 + 0.85 * r[1]) * fill;
-        var pulse = i === worst && this.stateT > 1.2 ? 0.5 + 0.5 * Math.sin(this.t * 10) : 0;
-        text(x, r[0], b.x + 50, y + 2, 38, INK, 'left');
-        x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, { x: b.x + 270, y: y - 17, w: 380, h: 34 }, 17); x.fill();
-        x.fillStyle = r[2]; roundRect(x, { x: b.x + 270, y: y - 17, w: Math.max(34, 380 * kk), h: 34 }, 17); x.fill();
-        text(x, r[3], b.x + 670, y + 2, 28, 'rgba(19,40,74,0.6)', 'left', '600');
-      }, this);
+      // one scale from GLIDER to BOUNCER; the marker slides to where this drawing landed on it
+      var m = Math.min(1, this.stateT / 0.8), m2 = 1 - Math.pow(1 - m, 3), pos = 0.5 + (Math.max(0.02, Math.min(0.98, s.bounce / 0.9)) - 0.5) * m2;
+      var bar = { x: b.x + 80, y: b.y + 190, w: b.w - 160, h: 40 };
+      var lg = x.createLinearGradient(bar.x, 0, bar.x + bar.w, 0); lg.addColorStop(0, '#2fb36b'); lg.addColorStop(0.5, '#e8e2d6'); lg.addColorStop(1, '#a35cff');
+      x.fillStyle = lg; roundRect(x, bar, 20); x.fill();
+      x.fillStyle = 'rgba(19,40,74,0.35)'; x.fillRect(bar.x + bar.w * 0.5 - 2, bar.y - 8, 4, bar.h + 16);
+      var mx = bar.x + bar.w * pos; x.fillStyle = '#ffffff'; x.strokeStyle = INK; x.lineWidth = 6; x.beginPath(); x.arc(mx, bar.y + bar.h / 2, 30, 0, 6.29); x.fill(); x.stroke();
+      var lit = m >= 1;
+      text(x, 'GLIDER', bar.x, bar.y + bar.h + 44, 40, lit && !bk ? '#1f8f50' : 'rgba(19,40,74,0.35)', 'left', '700');
+      text(x, 'long & slim: sails', bar.x, bar.y + bar.h + 82, 26, 'rgba(19,40,74,0.6)', 'left', '600');
+      text(x, 'BOUNCER', bar.x + bar.w, bar.y + bar.h + 44, 40, lit && bk ? '#7b35d6' : 'rgba(19,40,74,0.35)', 'right', '700');
+      text(x, 'round & chunky: boings', bar.x + bar.w, bar.y + bar.h + 82, 26, 'rgba(19,40,74,0.6)', 'right', '600');
       var tipLine = bk ? 'Your move: hold to dive into the clouds and BOING!' : 'Your move: hold to swoop into the gold rings.';
       text(x, tipLine, b.x + b.w / 2, b.y + b.h - 22, 28, '#c06a00', 'center', '600', b.w - 60);
       return;
@@ -673,7 +680,7 @@
     text(x, '9', 72 + 8 * 42, 150, 18, INK, 'center');
     if (this.demo) pill(x, "Replay: a fan's glider. Tap to draw your own!", W / 2, 960, 42, INK, GOLD);
     else if (this.state === 'fly') {
-      var nr = A.nextBubble(st.x, this.seed), ringBelow = nr && nr.x - st.x > 0 && nr.x - st.x < 60 && nr.y < st.y - 3 && !this.sim.events.some(function (e) { return e.x === nr.x; });
+      var nr = A.nextBubble(st.x, this.seed, this.body.glideSlope), ringBelow = nr && nr.x - st.x > 0 && nr.x - st.x < 60 && nr.y < st.y - 3 && !this.sim.events.some(function (e) { return e.x === nr.x; });
       if (ringBelow && this.stateT < 12 && !this.sim.events.length) pill(x, 'Hold to swoop down into the gold ring!', W / 2, 960, 42, INK, GOLD);
       else if (this.stateT > 0.6 && this.stateT < 3) pill(x, 'Hold to swoop down · let go to glide', W / 2, 960, 40, '#ffffff', 'rgba(8,30,70,0.55)');
     }
@@ -685,8 +692,8 @@
       text(x, this.banner.n === 9 ? 'CLOUD 9!!' : 'CLOUD ' + this.banner.n, W / 2 + (1 - slide) * 200, 298, 96, INK, 'center');
       x.restore();
     }
-    this.pops.forEach(function (p) {
-      var kk = p.t / 1.3, s2 = 1 + 0.25 * Math.sin(Math.min(1, kk * 3) * Math.PI);
+    if (!this.banner) this.pops.slice(0, 1).forEach(function (p) {
+      var kk = p.t / 1.0, s2 = 1 + 0.25 * Math.sin(Math.min(1, kk * 3) * Math.PI);
       x.save(); x.globalAlpha = 1 - kk * kk; x.translate(W * 0.33, H * 0.52 - 170 - kk * 40); x.scale(s2, s2);
       pill(x, p.text, 0, 0, p.small ? 40 : 64, INK, GOLD); x.restore();
     });
@@ -702,11 +709,11 @@
     var sg = x.createRadialGradient(W / 2, sunY, 20, W / 2, sunY, 260); sg.addColorStop(0, '#fff6d8'); sg.addColorStop(0.5, '#ffd36b'); sg.addColorStop(1, 'rgba(255,211,107,0)');
     x.fillStyle = sg; x.beginPath(); x.arc(W / 2, sunY, 260, 0, 6.29); x.fill();
     var self = this;
-    this.flock.forEach(function (g) { glider(x, g.o, g.x, g.y + Math.sin(self.t * 2 + g.ph) * 18, Math.sin(self.t * 1.5 + g.ph) * 0.1, g.s, { fill: g.fill, face: true, width: 3, blink: ((self.t + g.ph) % 3.2) < 0.12 }); });
+    this.flock.forEach(function (g) { var gy = g.y + Math.sin(self.t * 2 + g.ph) * 18; glider(x, g.o, g.x, gy, Math.sin(self.t * 1.5 + g.ph) * 0.1, g.s, { fill: g.fill, face: true, width: 3, blink: ((self.t + g.ph) % 3.2) < 0.12 }); if (g.mine) pill(x, 'YOU', g.x, gy - g.s * 0.7 - 20, 30, INK, GOLD); });
     cloudLayer(x, this.t * 30, 940, '#ffe9c4', 'rgba(150,80,20,0.15)', 90, 230, 7);
     x.save(); x.globalAlpha = Math.min(1, Math.max(0, (T - 1) / 0.6));
     pill(x, 'The booth reached the sunrise!', W / 2, 120, 72, INK, GOLD);
-    text(x, this.flock.length + ' gliders drawn today fly into it together', W / 2, 230, 44, '#ffffff', 'center');
+    text(x, 'All ' + this.flock.length + ' drawings from today fly into it together', W / 2, 230, 44, '#ffffff', 'center');
     x.restore();
   };
   G.resultCard = function (x) {
@@ -717,22 +724,22 @@
     var pop = T < 0.25 ? 0.6 + 0.4 * (T / 0.25) : 1;
     x.save(); x.translate(W / 2, H / 2); x.scale(pop, pop); x.translate(-W / 2, -H / 2);
     card(x, b, PAPER);
-    text(x, 'Your drawing flew to', b.x + b.w / 2, b.y + 66, 46, INK, 'center', '600');
+    text(x, 'Your ' + (this.kind === 'bouncer' ? 'BOUNCER' : 'GLIDER') + ' flew to', b.x + b.w / 2, b.y + 66, 46, this.kind === 'bouncer' ? '#7b35d6' : '#1f8f50', 'center', '700');
     // the cloud number stamps down
     var st = T < 0.15 ? 2 - T / 0.15 : 1;
     x.save(); x.translate(b.x + b.w / 2, b.y + 172); x.scale(st, st); x.rotate(-0.03);
     text(x, 'CLOUD ' + f.cloud, 0, 0, 160, f.cloud === 9 ? '#d18a00' : BLUE, 'center'); x.restore();
     glider(x, this.body.outline, b.x + b.w / 2 - (this.qr ? 60 : 0), b.y + 380 + Math.sin(this.t * 2) * 8, Math.sin(this.t * 1.5) * 0.08, 200, { fill: this.fill, face: true, blink: (this.t % 3.2) < 0.12 });
-    var line1 = Math.round(f.distance) + ' m in ' + (f.time / A.P.playSpeed).toFixed(1) + ' s';
-    if (f.rings) line1 += ' · ' + f.rings + (f.rings === 1 ? ' ring' : ' rings');
-    if (f.bounces) line1 += ' · ' + f.bounces + (f.bounces === 1 ? ' bounce' : ' bounces');
+    var line1 = Math.round(f.distance) + ' m';
+    if (f.bounces) line1 += ' · ' + f.bounces + (f.bounces === 1 ? ' BOING' : ' BOINGs');
+    if (f.rings) line1 += ' · ' + f.rings + (f.rings === 1 ? ' gold ring' : ' gold rings');
     text(x, line1, b.x + b.w / 2, b.y + 548, 42, INK, 'center', '600', b.w - 80);
     var line2 = '';
     if (this.ghost) { var gap = f.cloud - this.ghost.cloud; line2 = gap > 0 ? 'New best ' + this.kind + ' today, ' + gap + (gap === 1 ? ' cloud' : ' clouds') + ' past the old one!' : gap === 0 ? 'Level with the best ' + this.kind + ' today!' : 'Best ' + this.kind + ' today: Cloud ' + this.ghost.cloud + '. Can you catch it?'; }
     else line2 = 'First ' + this.kind + ' today. Yours is the one to beat!';
+    if (this.ghost && f.cloud < this.ghost.cloud && this.rankN) line2 = '#' + this.rankN + ' of ' + this.rankOf + ' ' + this.kind + 's today · best: Cloud ' + this.ghost.cloud;
     if (line2) text(x, line2, b.x + b.w / 2, b.y + 610, 36, 'rgba(19,40,74,0.75)', 'center', '600', b.w - 80);
-    text(x, this.tip, b.x + b.w / 2, b.y + 672, 36, '#c06a00', 'center', '600', b.w - 80);
-    text(x, "Your flight filled the booth's sunrise bar a little more", b.x + b.w / 2, b.y + 726, 30, 'rgba(19,40,74,0.6)', 'center', '600');
+    text(x, this.tip, b.x + b.w / 2, b.y + 690, 34, '#c06a00', 'center', '600', b.w - 80);
     if (this.qr) {
       var qn = this.qr.getModuleCount(), qs = 180, cell = qs / qn, qx = b.x + b.w - qs - 90, qy = b.y + 262;
       x.fillStyle = '#ffffff'; roundRect(x, { x: qx - 22, y: qy - 22, w: qs + 44, h: qs + 44 }, 14); x.fill();
