@@ -1,0 +1,49 @@
+# Devpost submission text: Drawn to Fly
+
+(Ready to paste. Items in [brackets] are filled in on submit day.)
+
+**Name:** Drawn to Fly
+**Tagline:** Draw anything. Slim ones glide, round ones bounce. Reach Cloud 9.
+**Category:** Event Mini Game
+**Demo:** [GitHub Pages link]  **Repo:** [github.com/AhmedMufti/drawn-to-fly]  **Video:** [YouTube link]
+
+## Inspiration
+Booth games are usually aim trainers: the crowd watches someone's reflexes for 60 seconds and walks on. We wanted a game where anyone, a kid, a parent, a pro, makes something of their own in five seconds, and the whole booth ends the day with a shared moment. Drawing is the one skill everyone has. And Cloud9's name gave us the goal: reach Cloud 9.
+
+## What it does
+- **Draw anything.** A potato, a cat, your name. The game reads the shape and places it on one scale: long and slim is a GLIDER, round and chunky is a BOUNCER. Wind lines bend around your drawing before launch, so you see why it will fly the way it does.
+- **Slingshot, then one input.** Your drawing gets googly eyes, you pull it back and let go. In flight you only hold: gliders swoop into gold rings that fling them up; bouncers dive into the cloud tops for a PERFECT BOING, and perfect ones in a row build a combo.
+- **Cloud 1 to Cloud 9.** Distance is counted in numbered sky layers, with a banner and a rising note at each. A plain throw never reaches Cloud 9; a skilled one can, with either kind.
+- **A rival from the first throw.** Each kind has its own best of the day, flying beside you as a gold ghost. Before anyone has played, you race the booth crew's own glider and bouncer.
+- **Take it home.** The result card shows a QR code. Scan it and your own drawing opens on your phone as a postcard. The drawing travels inside the link: no app, no account, no server, nothing stored.
+- **Together to the sunrise.** Every drawing joins today's shared sky on the draw screen. Every flight fills the booth's bar, and when it is full, all of the day's drawings fly into a rising sun together, the one that filled it tagged YOU.
+- **Built for a booth.** One HTML file, no install, works offline on a tablet; flights last about 15 seconds; an idle replay pulls people in; staff keys for the finale [and moderation and stats, from the Junie session].
+
+## How we built it
+- Plain JavaScript and canvas, no engine. The physics (`src/aero.js`) is deterministic: the same drawing and the same holds always fly the same way.
+- The drawing becomes a body: we measure how slim and how round it is, how much ink it has, and how it sits in the wind. Lift comes from slimness, drag from frontal height and bluntness, bounce from roundness. Each drawing's own glide path is measured in a quick probe flight, and its gold rings are laid just under that path, so "swoop into the ring" always helps.
+- **The flight lab.** Because "draw anything" has to be fun for literally anything, every test run throws 2,600 random drawings in 13 families (potatoes, circles, stars, scribbles, letters, spirals, hearts...) at the real physics. The gate: 95% must get past Cloud 2 and under 5% may tumble. Today it is 100% and 0%. It also checks that skill matters for both kinds.
+- 11 automated tests run the real game headless, including drawing, flying, landing, and opening the QR postcard link in a second page.
+- Developed in WebStorm, with Junie for [the staff moderation key and the booth stats overlay]. See the AI workflow write-up.
+
+## Methodology (how it solves the category's problem)
+An event mini game has to be understood in seconds, playable by anyone in under a minute, and worth watching from the aisle. We iterated in short rounds, each ending with fresh reviewers who had never seen the game: cold "passers-by" (a parent, a 13-year-old, a journalist) looking only at screenshots, and a harsh judge scoring against this hackathon's criteria. Their findings drove every round: the first version let long thin shapes always win, so round drawings became bouncers with their own move and their own best of the day; text that piled up became one callout at a time; the read screen became one glider-to-bouncer scale. [Real players at a table: what we saw.]
+
+## Challenges
+- Making any scribble fly well without making every scribble fly the same. The flight lab found that long ovals always won; bouncing fixed it, then a second pass gave bouncers a real path to Cloud 9.
+- A slow, round drawing diving slower than the tailwind could nose round and fly backwards. The lab's new bouncer bot found it; dives now aim by the path over the ground.
+- Fitting a shareable keepsake into a game with no server: the postcard packs the drawing into about 90 characters of the link itself.
+
+## Accomplishments
+- Anyone gets it in the first screen: "Draw anything. Slim ones glide. Round ones bounce."
+- A whole booth's day ends in one shared moment, the sunrise.
+- 2,600 random drawings tested on every run.
+
+## What we learned
+Reviewers who have never seen your game are worth more than your own playtests: every round, they found the thing we had stopped seeing.
+
+## What's next
+Initials on your glider in the sky, the postcard replaying your actual flight (the physics is deterministic, so the holds fit in the link too), and a Cloud9-hosted booth leaderboard.
+
+## Built with
+JavaScript, HTML5 canvas, Web Audio, Node.js test runner, jsdom, @napi-rs/canvas, qrcode-generator, ffmpeg, WebStorm, Junie, Claude Code.

@@ -1,33 +1,47 @@
 # Drawn to Fly
 
-A booth mini game for the Cloud9 x JetBrains "Sky's The Limit" hackathon (Event Mini Game).
+A booth mini game for the Cloud9 x JetBrains "Sky's The Limit" hackathon (Category 3: Event Mini Game).
 
-**Draw anything. It flies as far as its shape lets it.**
+**Draw anything. Slim ones glide. Round ones bounce. Reach Cloud 9!**
 
-1. A fan draws any shape with a finger, like a potato, a cat or their name.
-2. The game reads the drawing as a wing. Long, slim shapes get lift; tall, spiky, inky ones get drag. You see LIFT, DRAG and BALANCE before launch, so every result has a visible cause.
-3. The glider jumps off a cloud cliff. Hold anywhere to pull up and fly through warm-air bubbles to climb.
-4. Distance is counted in sky layers, Cloud 1 to Cloud 9.
-5. Every glider joins today's shared sky, and every flight adds to the booth's climb. When the crowd's flights add up, the whole sky breaks through to a sunrise.
+1. A fan draws any shape with a finger: a potato, a cat, their name.
+2. The game reads the drawing and places it on one scale from GLIDER (long and slim) to BOUNCER (round and chunky). Wind lines bend around the shape before launch, so every result has a visible cause.
+3. The drawing gets googly eyes and goes on a slingshot. Pull back, let go.
+4. In flight there is one input: hold.
+   - Gliders: hold to swoop into the gold rings laid just under their own glide path; each ring flings them up and faster.
+   - Bouncers: hold to dive into the cloud tops for a PERFECT BOING; perfect ones in a row build a combo.
+5. Distance is counted in sky layers, Cloud 1 to Cloud 9. Plain throws never reach Cloud 9; skilled ones can, with either kind.
+6. Each kind has its own best of the day, flying as a gold ghost to race. Before anyone has flown, fans race the booth crew's own glider and bouncer.
+7. The result card has a QR code. Scanning it opens a postcard of your own drawing on your phone. The drawing is packed into the link itself: no server, no account, nothing stored.
+8. Every drawing joins today's shared sky on the draw screen. Every flight fills the booth's bar, and when it is full, all of the day's drawings fly into a rising sun together.
 
-## Run it
+## Play it
 
-Open `index.html` in a browser, or the single file `dist/drawn-to-fly.html`. Touch screens and tablets work best. No server and no install are needed.
+- Online: the GitHub Pages link on the Devpost page.
+- Offline: open `dist/drawn-to-fly.html` (one file, no install, no server). Touch screens and tablets work best; a mouse works too.
+- Staff keys: `Shift+S` plays the sunrise finale.
+- A booth running from a file can point the QR postcards at an online copy with `?card=https://.../index.html`.
 
 ## Develop
 
+Open the folder in WebStorm (or any JetBrains IDE). Node 18+.
+
 ```
-npm install      # dev tools for headless tests and screenshots
-npm test         # physics, game flow and the flight-lab gate
-npm run lab      # flight lab: 2,600 random drawings, reports how they fly
+npm install      # dev tools for headless tests, screenshots and video
+npm test         # physics, game flow, QR postcard round trip (11 tests)
+npm run lab      # flight lab: 2,600 random drawings thrown at the physics
 npm run frames   # renders the key screens to PNG without a browser
 npm run build    # writes dist/drawn-to-fly.html
+npm run record   # records real gameplay clips (needs ffmpeg)
 ```
 
 ### The flight lab
 
-Every drawing must be fun to throw, so `tools/flightlab.js` throws thousands of random drawings at the physics in 13 families (potatoes, circles, stars, scribbles, letters, spirals, hearts...). The gate: at least 95% pass Cloud 2 and fewer than 5% tumble out in the first second. A simple "thermal rider" bot checks that holding through warm air helps.
+`tools/flightlab.js` throws 2,600 random drawings in 13 families (potatoes, circles, stars, scribbles, letters, spirals, hearts, planes...) at the real physics, plain and with a simple skilled-player bot. The gate: at least 95% get past Cloud 2 and fewer than 5% tumble in the first second. Today: 100% and 0%. It also checks that skill matters for both kinds: skilled play reaches Cloud 9 for about 16% of gliders and 4% of bouncers, plain play for none.
 
-## License
+## Credits and licences
 
-MIT
+- Code: MIT (see LICENSE).
+- Font: Fredoka, SIL Open Font License (`assets/fonts/OFL.txt`).
+- QR codes: qrcode-generator by Kazuhiko Arase, MIT (`src/vendor/qrcode.js`).
+- No third-party art, music or game assets.
