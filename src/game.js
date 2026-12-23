@@ -117,10 +117,11 @@
     var best = null;
     var kind = kindOf(this.body); this.kind = kind;
     this.sky.flights.forEach(function (f) { if ((f.k || 'glider') === kind && (!best || f.d > best.d)) best = f; });
+    if (!best) best = crewBest(kind);   // first of its kind today: race the booth crew's own drawing
     if (best && !this.demo) {
       var gs = best.o.map(function (l) { return l.map(function (p) { return { x: p[0] * 300, y: -p[1] * 300 }; }); });
       var gb = A.makeBody(gs, { minSize: 10 });
-      if (gb && !gb.error) this.ghost = { body: gb, sim: A.createFlight(gb, { seed: this.seed }), cloud: best.c, d: best.d, kind: kind };
+      if (gb && !gb.error) this.ghost = { body: gb, sim: A.createFlight(gb, { seed: this.seed }), cloud: best.c, d: best.d, kind: kind, crew: !!best.crew };
     }
     this.cloudShown = 1; this.trail = []; this.inWarm = false; this.pops = [];
     if (!this.demo) { AU.launch(); AU.windStart(); }
@@ -175,6 +176,20 @@
     this.cam.x += (tx - this.cam.x) * k; this.cam.y += (ty - this.cam.y) * k; this.cam.z += (tz - this.cam.z) * (1 - Math.exp(-dt * 2));
   };
 
+  // the booth crew's own drawings: a goal to chase for the first glider and the first bouncer of the day
+  var CREW = {};
+  function crewBest(kind) {
+    if (CREW[kind]) return CREW[kind];
+    var pts = [];
+    for (var i = 0; i <= 30; i++) {
+      var a = i / 30 * Math.PI * 2;
+      if (kind === 'glider') pts.push([Math.cos(a) * 0.5, Math.sin(a) * 0.07 * (Math.cos(a) > 0 ? 0.8 : 1.2)]);   // a slim paper wing
+      else { var r = 0.32 * (1 + 0.08 * Math.sin(a * 3)); pts.push([Math.cos(a) * r * 1.15, Math.sin(a) * r]); }     // a lumpy potato
+    }
+    var body = A.makeBody([pts.map(function (p) { return { x: p[0] * 300, y: -p[1] * 300 }; })], { minSize: 10 });
+    var f = A.fly(body, { seed: 1, launch: 0.85 });
+    return (CREW[kind] = { o: [pts], c: f.cloud, d: Math.round(f.distance), k: kind, crew: true });
+  }
   // every drawing is one of two kinds, each with its own move and its own best of the day
   function kindOf(body) { return body.bounce >= 0.45 ? 'bouncer' : 'glider'; }
   // what the read says: tied to the player's own drawing
@@ -433,11 +448,12 @@
     if (this.sky.count) pill(x, 'Today\'s sky: ' + this.sky.count + (this.sky.count === 1 ? ' drawing' : ' drawings'), 1400, 176, 24, INK, 'rgba(255,250,240,1)');
     // title
     x.save(); x.shadowColor = 'rgba(8,30,70,0.35)'; x.shadowOffsetY = 8; x.shadowBlur = 0;
+    pill(x, 'A CLOUD9 FAN BOOTH GAME', 290, 196, 26, '#ffffff', 'rgba(8,30,70,0.45)');
     text(x, 'DRAWN', 104, 290, 168, '#ffffff', 'left');
     text(x, 'TO FLY', 104, 450, 168, GOLD, 'left');
     x.restore();
     text(x, 'Draw anything.', 112, 590, 62, '#ffffff', 'left');
-    text(x, 'Slim ones glide. Round ones bounce. Reach Cloud 9!', 112, 662, 42, 'rgba(255,255,255,0.92)', 'left', '600', 820);
+    text(x, 'Slim ones glide. Round ones bounce. Reach Cloud 9!', 112, 662, 35, 'rgba(255,255,255,0.92)', 'left', '600', 820);
     this.drawClimb(x, { x: 104, y: 750, w: 820, h: 190 });
     // pad
     card(x, PAD, PAPER);
@@ -570,7 +586,7 @@
       var gst = this.ghost.sim.st, gx2 = sx(gst.x), gy2 = sy(gst.y);
       x.save(); x.globalAlpha = 0.55; glider(x, this.ghost.body.outline, gx2, gy2, clampAng(gst.a), GLIDER_SCALE * px * 0.85, { fill: GOLD, ink: '#b8860b', face: true }); x.restore();
       var apart = Math.hypot(gx2 - sx(st.x), gy2 - sy(st.y)) > 260;
-      if (!this.fx.passedGhost && apart && gx2 > 0 && gx2 < W) pill(x, 'Best ' + this.ghost.kind + ' today · Cloud ' + this.ghost.cloud, gx2, gy2 - 110, 26, INK, 'rgba(255,226,150,0.95)');
+      if (!this.fx.passedGhost && apart && gx2 > 0 && gx2 < W) pill(x, (this.ghost.crew ? "Booth crew's " + this.ghost.kind : 'Best ' + this.ghost.kind + ' today') + ' · Cloud ' + this.ghost.cloud, gx2, gy2 - 110, 26, INK, 'rgba(255,226,150,0.95)');
     }
     // the glider (pulled back on the slingshot while aiming)
     var gsx = sx(st.x), gsy = this.state === 'fly' ? Math.min(sy(st.y), sy(0) - GLIDER_SCALE * px * 0.3) : sy(st.y), ang = st.a || 0, size = GLIDER_SCALE * px;
@@ -737,6 +753,7 @@
     var line2 = '';
     if (this.ghost) { var gap = f.cloud - this.ghost.cloud; line2 = gap > 0 ? 'New best ' + this.kind + ' today, ' + gap + (gap === 1 ? ' cloud' : ' clouds') + ' past the old one!' : gap === 0 ? 'Level with the best ' + this.kind + ' today!' : 'Best ' + this.kind + ' today: Cloud ' + this.ghost.cloud + '. Can you catch it?'; }
     else line2 = 'First ' + this.kind + ' today. Yours is the one to beat!';
+    if (this.ghost && this.ghost.crew) line2 = f.cloud > this.ghost.cloud ? "You beat the booth crew's " + this.kind + '!' : "The booth crew's " + this.kind + ' reached Cloud ' + this.ghost.cloud + '. Beat it!';
     if (this.ghost && f.cloud < this.ghost.cloud && this.rankN) line2 = '#' + this.rankN + ' of ' + this.rankOf + ' ' + this.kind + 's today · best: Cloud ' + this.ghost.cloud;
     if (line2) text(x, line2, b.x + b.w / 2, b.y + 610, 36, 'rgba(19,40,74,0.75)', 'center', '600', b.w - 80);
     text(x, this.tip, b.x + b.w / 2, b.y + 690, 34, '#c06a00', 'center', '600', b.w - 80);

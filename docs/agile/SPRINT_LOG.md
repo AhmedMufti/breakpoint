@@ -35,3 +35,7 @@ Round 3 review: cold player clarity 7, want-to-play 7; judge ~15%. Fixes:
 - Bouncer is kept above the cloud tops on screen; rings never sit below 9 m (they were hidden behind the clouds).
 - Sunrise: the flight that filled the bar leads the flock tagged YOU; "drawings" not "gliders".
 - Draw screen: subtitle now says the rule ("Slim ones glide. Round ones bounce. Reach Cloud 9!"); sky tags stay clear of the header.
+
+## Round 5 (Dec 23)
+- The booth crew's own drawings (a slim paper wing, Cloud 8, and a lumpy potato, Cloud 6) are the gold ghost for the first glider and the first bouncer of the day, so even the first fan has something to race ("Booth crew's glider · Cloud 8", "You beat the booth crew's glider!").
+- "A CLOUD9 FAN BOOTH GAME" tag on the title (words only, no logo).
