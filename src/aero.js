@@ -10,7 +10,8 @@
   var G = 9.81;
   var P = {
     cliffHeight: 60,      // m
-    launchSpeed: 14,      // m/s
+    launchSpeed: 14,      // m/s at full pull; a gentle pull throws slower (see launch)
+    launchMin: 9,
     dt: 1 / 120,
     maxTime: 25,          // s
     kN: 0.7,              // plate force per m (used for wobble torque only)
@@ -27,7 +28,11 @@
     breeze: 5,            // m/s tailwind: draggy shapes drift with it
     kT: 0.012,            // skin friction per m of plate
     trim: 0.12,           // rad: assisted cruise angle of attack
-    trimHold: 0.3,        // rad: nose-up angle while the player holds
+    trimHold: -0.14,      // rad: holding tucks the nose down into a dive (builds speed)
+    ringBoost: 1.5,      // speed multiplier when you fly through a gold ring
+    ringKick: 0.55,        // rad: how far a ring turns you upward
+    maxSpeed: 32,
+    tuck: 0.5,
     assist: 30,           // assist stiffness
     damp: 7,              // angular damping
     maxSpin: 7,           // rad/s cap
@@ -35,7 +40,7 @@
     wireMass: 0.06,       // mass per metre of drawn line (capped, see inkCap)
     inkCap: 8,
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
-    thermals: { start: 20, every: 34, slope: 0.32, low: -3, high: 9, radius: 7, lift: 12 }
+    thermals: { start: 24, every: 38, slope: 0.3, low: -20, high: -5, radius: 8, lift: 0 }
   };
 
   function len(x, y) { return Math.sqrt(x * x + y * y); }
@@ -260,7 +265,7 @@
     var h = (Math.imul(cell + 1, 2654435761) ^ Math.imul((seed | 0) + 7, 40503)) >>> 0;
     var r1 = (h % 1000) / 1000, r2 = ((h >>> 10) % 1000) / 1000;
     var bx = T.start + cell * T.every + T.every * (0.2 + 0.6 * r1);
-    // bubbles sit around the path a plain glide would take, some a little above it (reach them by pulling up)
+    // rings sit at or below the path a plain glide would take: dive to reach them, and they fling you up
     // keep clear of the numbered signposts so the two never overlap on screen
     for (var q = 1; q < LAYERS.length; q++) if (Math.abs(bx - LAYERS[q]) < 15) bx = LAYERS[q] + (bx < LAYERS[q] ? -15 : 15);
     var by = Math.max(5, P.cliffHeight - bx * T.slope + T.low + (T.high - T.low) * r2);
@@ -273,14 +278,7 @@
     for (var c = cell - 1; c <= cell + 1; c++) if (c >= 0) out.push(bubble(c, seed));
     return out;
   }
-  function thermalAt(x, y, seed) {
-    var bs = bubblesNear(x, seed), up = 0;
-    for (var i = 0; i < bs.length; i++) {
-      var b = bs[i], d = len(x - b.x, y - b.y) / b.r;
-      if (d < 1) up += b.lift * (1 - d * d);
-    }
-    return up;
-  }
+  function thermalAt() { return 0; } // kept for older callers; rings act on contact, see createFlight
   function nextBubble(x, seed) {
     var T = P.thermals, cell = Math.max(0, Math.floor((x - T.start) / T.every));
     for (var c = cell; c < cell + 3; c++) { var b = bubble(c, seed); if (b.x > x - 2) return b; }
@@ -291,15 +289,23 @@
   function createFlight(body, opts) {
     opts = opts || {};
     var seed = opts.seed || 1, record = opts.record !== false;
-    var st = { x: 0, y: P.cliffHeight, vx: P.launchSpeed, vy: 0.5, a: 0, w: 0, t: 0 };
+    var power = opts.launch == null ? 1 : Math.max(0, Math.min(1, opts.launch));
+    var v0 = P.launchMin + (P.launchSpeed - P.launchMin) * power;
+    var st = { x: 0, y: P.cliffHeight, vx: v0, vy: 0.5 + 2 * power, a: 0, w: 0, t: 0, rings: 0 };
+    var used = {}, events = [];
     var f = {}, path = [], spinHits = 0, n = 0, steps = Math.round(P.maxTime / P.dt), holds = [];
-    var fl = { st: st, done: false, path: path, holds: holds };
+    var fl = { st: st, done: false, path: path, holds: holds, events: events };
     fl.step = function (holding) {
       if (fl.done) return st;
       var up = thermalAt(st.x, st.y, seed);
       var ax = st.vx - P.breeze;
       aero(body, st.a, ax, st.vy - up, st.w, f);
-      if (holding) holds.push(n);
+      if (holding) {
+        holds.push(n);
+        // tucked in a dive: half the drag (like folding your wings), so a dive stores speed for the next ring
+        var vv = len(ax, st.vy - up);
+        if (vv > 1e-6) { var ux_ = ax / vv, uy_ = (st.vy - up) / vv, D = -(f.fx * ux_ + f.fy * uy_); if (D > 0) { f.fx += P.tuck * D * ux_; f.fy += P.tuck * D * uy_; } }
+      }
       var target = Math.atan2(st.vy - up, ax) + (holding ? P.trimHold : P.trim);
       var err = wrap(target - st.a);
       // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
@@ -310,7 +316,17 @@
       st.w += acc * P.dt;
       if (st.w > P.maxSpin) { st.w = P.maxSpin; spinHits++; }
       if (st.w < -P.maxSpin) { st.w = -P.maxSpin; spinHits++; }
+      var px0 = st.x;
       st.x += st.vx * P.dt; st.y += st.vy * P.dt; st.a += st.w * P.dt; st.t += P.dt;
+      // gold rings: fly through one and it flings you upward, faster the faster you hit it
+      var rb = nextBubble(px0 - 1, seed);
+      if (rb && px0 < rb.x && st.x >= rb.x && Math.abs(st.y - rb.y) < rb.r && !used[rb.x]) {
+        used[rb.x] = 1; st.rings++;
+        var sp = Math.min(P.maxSpeed, Math.max(10, len(st.vx, st.vy)) * P.ringBoost);
+        var dir = Math.min(0.75, Math.max(0, Math.atan2(st.vy, st.vx)) + P.ringKick);
+        st.vx = sp * Math.cos(dir); st.vy = sp * Math.sin(dir);
+        events.push({ t: st.t, type: 'ring', x: rb.x, y: rb.y, speed: sp });
+      }
       st.up = up;
       if (record && (n % 4 === 0)) path.push({ t: st.t, x: st.x, y: st.y, a: st.a, up: up > 0.2 });
       n++;
@@ -318,7 +334,7 @@
       return st;
     };
     fl.result = function () {
-      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice() };
+      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice(), rings: st.rings };
     };
     return fl;
   }

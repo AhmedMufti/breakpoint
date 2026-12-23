@@ -22,8 +22,9 @@ const KINDS = {
   scribble(r) { const pts = []; for (let i = 0; i < r.int(20, 80); i++) pts.push(P(r.range(0, 1), r.range(0, 1))); return [pts]; },
   heart(r) { const pts = []; for (let i = 0; i <= 40; i++) { const t = i / 40 * 6.28; pts.push(P(16 * Math.sin(t) ** 3 / 16, (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16)); } return [pts]; }
 };
-function rider(seed) { // simple skilled player: pull up toward the next warm bubble when it's above and close
-  return (t, st) => { const b = aero.nextBubble(st.x, seed); if (!b) return false; const dx = b.x - st.x; return b.y > st.y + 1 && dx < 30 && dx > -3; };
+function rider(seed) { // simple skilled player
+  // aims: dives while its current line would pass above the next ring
+  return (t, st) => { const b = aero.nextBubble(st.x, seed); if (!b) return false; const dx = b.x - st.x; if (dx <= 0 || dx > 50) return false; const pred = st.y + st.vy / Math.max(1, st.vx) * dx; return pred > b.y + 1; };
 }
 function P(x, y) { return { x: x * 200 + 400, y: -y * 200 + 300 }; } // to screen pixels, y down
 function blob(r, noise, lobes, stretch) {
