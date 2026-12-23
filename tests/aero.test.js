@@ -43,7 +43,10 @@ test('flight lab gate: random scribbles pass Cloud 2 and do not tumble', () => {
 
 test('flights end within the booth time box', () => {
   const { all } = lab.run(260);
-  assert.ok(all.every(r => r.time <= aero.P.maxTime + 0.01));
-  const s = lab.summary(all);
-  assert.ok(s.time50 >= 6 && s.time50 <= 20, 'median time ' + s.time50);
+  // in real seconds at the booth (the game plays flights at playSpeed)
+  const B = aero.P.bounce, cap = (aero.P.maxTime + B.max * B.extra) / aero.P.playSpeed;
+  assert.ok(all.every(r => r.time / aero.P.playSpeed <= cap + 0.01));
+  assert.ok(cap <= 20, 'longest flight ' + cap + ' s');
+  const s = lab.summary(all), real50 = s.time50 / aero.P.playSpeed;
+  assert.ok(real50 >= 6 && real50 <= 19, 'median time ' + real50);
 });

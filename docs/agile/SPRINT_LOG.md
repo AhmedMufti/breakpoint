@@ -16,3 +16,11 @@
 - Review 2 (Design 6/10): shared sky still invisible, scale confusing, stats don't teach, flights short.
 - Pass 2: today's gliders drift with faces and cloud tags; today's best flies beside you as a gold ghost; HUD with 1-9 dots; stat hints (more = further, less = further) and the weakest bar pulses; taller cliff (60 m) for ~10 s median flights; layers retuned; warm air kept clear of signposts.
 - Lab: 100% past Cloud 2, 0% tumble; median Cloud 4; Cloud 9 ~3% of random drawings. 10 tests pass.
+
+## Round 3 (Dec 23): every shape has a way to win
+Review of round 2 (fresh cold player 8/10 clarity, 7/10 want to play; fresh judge ~15% top 2) agreed on one flaw: the best plan was "draw a long slim oval", so "draw anything" stopped meaning anything, and the shape's effect was told, not shown.
+- Round, chunky drawings now BOUNCE off the cloud tops (trampoline fling, up to 4 bounces); slim ones still glide. Diving into the clouds before a bounce makes it bigger, so bouncers have their own skill move.
+- Every drawing is read as a GLIDER or a BOUNCER (read screen: GLIDE / BOUNCE / DRAG bars and "Your move" line). Each kind has its own best of the day, its own gold ghost and its own result line, so a potato competes with potatoes.
+- Flight lab: round families went from Cloud 4-5 to Cloud 6; skilled bouncers reach Cloud 8+ 16 times in 784 vs 0 plain. Gate still passes (100% past Cloud 2, 0 tumble).
+- Flights play at 1.5x so the longest is under 20 s at the booth; the test now checks real seconds.
+- Fixes from the reviews: power ring labelled, rings hidden on the read screen, old drawing no longer shown on the pad, glider drawn in front of the cloud sea, landed glider no longer pokes out under the result card, booth bar wording ("% of the way to sunrise").

@@ -40,16 +40,18 @@ until(() => g.state === 'aim'); h.step(300); save('03-aim-hint');
 g.pointerDown({ x: 700, y: 500 }); g.pointerMove({ x: 470, y: 600 }); h.step(200); save('04-aim-pulled');
 g.pointerUp({ x: 470, y: 600 }); h.step(120); save('05-launch');
 // a player who aims at rings
-let ringShot = false, bannerShot = false, flyShot = false;
+let bounceShot = false, ringShot = false, bannerShot = false, flyShot = false;
 until(() => {
   const st = g.sim.st, b = aero.nextBubble(st.x, g.seed);
-  g.holding = !!(b && b.x - st.x > 0 && b.x - st.x < 50 && st.y + st.vy / Math.max(1, st.vx) * (b.x - st.x) > b.y + 1);
+  g.holding = (g.kind === 'bouncer' && st.y < 14 && st.vy < 0) || !!(b && b.x - st.x > 0 && b.x - st.x < 50 && st.y + st.vy / Math.max(1, st.vx) * (b.x - st.x) > b.y + 1);
+  const ev = g.sim.events, lb = ev.filter(e => e.type === 'bounce').pop();
+  if (!bounceShot && lb && g.sim.st.t - lb.t > 0.12) { bounceShot = true; h.shot(path.join(out, '14-bounce.png')); console.log('wrote 14-bounce'); }
   if (!flyShot && g.stateT > 1.5) { flyShot = true; h.shot(path.join(out, '06-flying.png')); console.log('wrote 06-flying'); }
-  if (!ringShot && g.sim.events.length && g.fx.boost > 0.85) { ringShot = true; h.shot(path.join(out, '07-ring-hit.png')); console.log('wrote 07-ring-hit'); }
+  if (!ringShot && g.sim.events.some(e => e.type === 'ring') && g.fx.boost > 0.85) { ringShot = true; h.shot(path.join(out, '07-ring-hit.png')); console.log('wrote 07-ring-hit'); }
   if (!bannerShot && g.banner && g.banner.t > 0.3 && g.banner.n >= 3) { bannerShot = true; h.shot(path.join(out, '08-cloud-banner.png')); console.log('wrote 08-cloud-banner'); }
   return g.state !== 'fly';
 });
-g.holding = false; console.log('rings hit', g.sim.events.length, 'cloud', g.flight && g.flight.cloud);
+g.holding = false; console.log('kind', g.kind, 'rings', g.flight && g.flight.rings, 'bounces', g.flight && g.flight.bounces, 'cloud', g.flight && g.flight.cloud);
 h.step(300); save('09-landing-poof');
 h.step(1500); save('10-result');
 g.reset(); h.step(300); save('11-draw-again');

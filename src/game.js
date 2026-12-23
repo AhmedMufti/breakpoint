@@ -11,6 +11,7 @@
   var INK = '#13284a', PAPER = '#fffaf0', GOLD = '#ffc94d', BLUE = '#1f6fc4';
   var FILLS = ['#ffd166', '#ff9fb8', '#8be3c3', '#c3b5ff', '#9fd8ff', '#ffb38a'];
   var FONT = 'Fredoka, "Trebuchet MS", system-ui, sans-serif';
+  var PLAY_SPEED = A.P.playSpeed;                         // flights play a little faster than real time: snappier at a booth
   var IDLE_DEMO = 9;                            // seconds on an empty pad before a fan's flight replays
 
   function Game(canvas) {
@@ -91,7 +92,7 @@
     this.demo = false;
     this.body = body; this.seed = (this.sky.count + 1) * 7919 + this.strokes.length;
     this.fill = FILLS[(this.sky.count) % FILLS.length];
-    this.readCaption = caption(body);
+    this.readCaption = caption(body); this.kind = kindOf(body);
     this.profile = profileOf(body);
     this.lastStrokes = this.strokes.map(function (s) { return s.slice(); });
     this.setState('read');
@@ -112,11 +113,12 @@
     this.cam = { x: 0, y: A.P.cliffHeight, z: 1.15 };
     this.ghost = null;
     var best = null;
-    this.sky.flights.forEach(function (f) { if (!best || f.d > best.d) best = f; });
+    var kind = kindOf(this.body); this.kind = kind;
+    this.sky.flights.forEach(function (f) { if ((f.k || 'glider') === kind && (!best || f.d > best.d)) best = f; });
     if (best && !this.demo) {
       var gs = best.o.map(function (l) { return l.map(function (p) { return { x: p[0] * 300, y: -p[1] * 300 }; }); });
       var gb = A.makeBody(gs, { minSize: 10 });
-      if (gb && !gb.error) this.ghost = { body: gb, sim: A.createFlight(gb, { seed: this.seed }), cloud: best.c, d: best.d };
+      if (gb && !gb.error) this.ghost = { body: gb, sim: A.createFlight(gb, { seed: this.seed }), cloud: best.c, d: best.d, kind: kind };
     }
     this.cloudShown = 1; this.trail = []; this.inWarm = false; this.pops = [];
     if (!this.demo) { AU.launch(); AU.windStart(); }
@@ -128,9 +130,10 @@
     this.flight = f;
     AU.windStop();
     if (this.demo) { this.reset(); return; }
-    var better = this.sky.flights.filter(function (o) { return o.d < f.distance; }).length;
-    this.rank = this.sky.flights.length ? Math.round(better / this.sky.flights.length * 100) : 100;
-    this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, fill: this.fill });
+    var kd = this.kind, same = this.sky.flights.filter(function (o) { return (o.k || 'glider') === kd; });
+    var better = same.filter(function (o) { return o.d < f.distance; }).length;
+    this.rank = same.length ? Math.round(better / same.length * 100) : 100;
+    this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, fill: this.fill, kind: kd });
     this.tip = tipFor(this.body, f);
     this.ambient = this.makeAmbient();
     AU.poof(); AU.boing(); var n = f.cloud; setTimeout(function () { AU.thud(); AU.result(n); }, 1150);
@@ -157,15 +160,19 @@
     var st = this.sim.st, sp = Math.hypot(st.vx, st.vy);
     var nr = A.nextBubble(st.x, this.seed), aimY = st.y;
     if (nr && nr.x - st.x < 70 && nr.x > st.x) aimY = (st.y * 2 + nr.y) / 3;    // keep the next ring in view
-    var tx = st.x + st.vx * 0.5, ty = Math.max(24, Math.min(aimY, 72));
+    var tx = st.x + st.vx * 0.5, ty = Math.max(this.kind === 'bouncer' && st.y < 20 ? 15 : 24, Math.min(aimY, 72));   // bouncers: sink with them to show the BOING
     if (this.state === 'land' && this.landAt) { tx = this.landAt.x + 6; ty = 22; }
     var tz = this.state === 'land' ? 1.2 : 1.1 - Math.max(0, Math.min(1, (sp - 10) / 18)) * 0.38;
     var k = 1 - Math.exp(-dt * 4);
     this.cam.x += (tx - this.cam.x) * k; this.cam.y += (ty - this.cam.y) * k; this.cam.z += (tz - this.cam.z) * (1 - Math.exp(-dt * 2));
   };
 
+  // every drawing is one of two kinds, each with its own move and its own best of the day
+  function kindOf(body) { return body.bounce >= 0.45 ? 'bouncer' : 'glider'; }
   // what the read says: tied to the player's own drawing
   function caption(body) {
+    if (kindOf(body) === 'bouncer') return body.bounce > 0.8 ? 'A BOUNCER! Round and springy.' : 'A BOUNCER! Chunky and springy.';
+    return body.slim > 0.72 ? 'A GLIDER! Long and slim.' : 'A GLIDER! A proper wing.';
     var s = body.stats;
     if (body.ink > 4.5) return 'Lots of edges: it will brake hard.';
     if (body.slim > 0.72) return 'Long and slim: a real wing!';
@@ -174,9 +181,9 @@
     return 'Chunky but brave!';
   }
   function tipFor(body, f) {
+    if (kindOf(body) === 'bouncer') return f.bounces ? 'Tip: hold to dive into the clouds. Faster in, bigger BOING!' : 'Tip: dive into the clouds to bounce. Rounder bounces higher!';
     if (body.ink > 4.5) return 'Tip: fewer spikes and squiggles = less drag.';
-    if (body.slim < 0.5) return 'Tip: draw it longer and slimmer to glide further.';
-    if (f.cloud < 7) return 'Tip: hold to pull up and fly through the golden warm air.';
+    if (!f.rings) return 'Tip: hold to swoop into the gold rings for a boost.';
     return 'Great wing! Can you beat Cloud ' + f.cloud + '?';
   }
 
@@ -198,7 +205,7 @@
     if (this.state === 'fly') {
       if (fx.pause > 0) { fx.pause -= dt; dt = 0; }                   // hit-pause: the world holds its breath
       if (fx.slow > 0) { fx.slow -= dt; dt *= 0.3; }                  // Cloud 9 slow motion
-      this.simAcc = (this.simAcc || 0) + dt;
+      this.simAcc = (this.simAcc || 0) + dt * PLAY_SPEED;
       var hold = this.demo ? this.demoHold() : this.holding;
       while (this.simAcc >= A.P.dt && !this.sim.done) { this.simAcc -= A.P.dt; this.sim.step(hold); if (this.ghost && !this.ghost.sim.done) this.ghost.sim.step(false); }
       var st = this.sim.st;
@@ -206,11 +213,17 @@
       var evs = this.sim.events;
       while (fx.eventsSeen < evs.length) {
         var ev = evs[fx.eventsSeen++];
+        if (ev.type === 'bounce') {
+          fx.shake = 10; fx.pause = 0.05; fx.squash = 0.18; if (!this.demo) AU.boing();
+          this.pops.push({ text: 'BOING!', t: 0, small: true });
+          for (var qb = 0; qb < 16; qb++) { var ab = Math.PI * (qb / 15); fx.parts.push({ x: ev.x, y: 0.5, vx: Math.cos(ab) * 7, vy: Math.sin(ab) * 6, life: 0.8, r: 1.8 }); }
+          continue;
+        }
         fx.shake = 12; fx.pause = 0.07; fx.boost = 1.2; if (!this.demo) AU.ring();
         this.pops.push({ text: 'WHOOSH!', t: 0, small: true });
         for (var q = 0; q < 14; q++) { var an2 = q / 14 * Math.PI * 2; fx.parts.push({ x: ev.x, y: ev.y, vx: Math.cos(an2) * 9, vy: Math.sin(an2) * 9, life: 0.7, r: 0.5, gold: true }); }
       }
-      if (this.ghost && !fx.passedGhost && st.x > this.ghost.sim.st.x + 3 && this.ghost.sim.st.x > 30) { fx.passedGhost = true; if (!this.demo) AU.ding(); this.pops.push({ text: "Passed today's best!", t: 0, small: true }); }
+      if (this.ghost && !fx.passedGhost && st.x > this.ghost.sim.st.x + 3 && this.ghost.sim.st.x > 30) { fx.passedGhost = true; if (!this.demo) AU.ding(); this.pops.push({ text: 'Passed the best ' + this.kind + '!', t: 0, small: true }); }
       if (this.stateT % 0.05 < dt) this.trail.push({ x: st.x, y: st.y });
       if (this.trail.length > 220) this.trail.shift();
       var c = A.cloudFor(st.x);
@@ -434,7 +447,7 @@
         x.restore();
         if (i < 2) text(x, '→', pc[0] + 95, cy, 48, 'rgba(19,40,74,0.35)', 'center');
       });
-      if (this.lastStrokes) { x.save(); x.globalAlpha = 0.12; x.strokeStyle = INK; x.lineWidth = 10; x.lineJoin = 'round'; x.lineCap = 'round'; this.lastStrokes.forEach(function (s2) { x.beginPath(); s2.forEach(function (p, i) { if (i) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y); }); x.stroke(); }); x.restore(); }
+      if (false && this.lastStrokes) { x.save(); x.globalAlpha = 0.12; x.strokeStyle = INK; x.lineWidth = 10; x.lineJoin = 'round'; x.lineCap = 'round'; this.lastStrokes.forEach(function (s2) { x.beginPath(); s2.forEach(function (p, i) { if (i) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y); }); x.stroke(); }); x.restore(); }
     }
     x.lineJoin = 'round'; x.lineCap = 'round'; x.strokeStyle = INK; x.lineWidth = 10;
     this.strokes.forEach(function (s) { x.beginPath(); s.forEach(function (p, i) { if (i) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y); }); x.stroke(); });
@@ -466,7 +479,7 @@
     x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, bar, 18); x.fill();
     var g = x.createLinearGradient(bar.x, 0, bar.x + bar.w, 0); g.addColorStop(0, '#ff9f68'); g.addColorStop(1, GOLD);
     x.fillStyle = g; roundRect(x, { x: bar.x, y: bar.y, w: Math.max(36, bar.w * k), h: bar.h }, 18); x.fill();
-    text(x, s.sunrise ? 'Every glider today rode the sunrise.' : 'Booth sky: ' + Math.min(s.climb, SKY.SUNRISE) + ' of ' + SKY.SUNRISE + ' clouds. At ' + SKY.SUNRISE + ', sunrise for all!', b.x + 36, b.y + 155, 32, 'rgba(19,40,74,0.7)', 'left', '600', b.w - 72);
+    text(x, s.sunrise ? 'Every glider today rode the sunrise.' : 'Every flight fills the bar. ' + Math.round(Math.min(s.climb, SKY.SUNRISE) / SKY.SUNRISE * 100) + '% of the way to sunrise!', b.x + 36, b.y + 155, 32, 'rgba(19,40,74,0.7)', 'left', '600', b.w - 72);
   };
 
   // ---------- flight scene ----------
@@ -515,7 +528,7 @@
     // gold rings (dive into them; they fling you up)
     var seen = {};
     A.bubblesNear(st.x + 60, this.seed).concat(A.bubblesNear(st.x + 20, this.seed), A.bubblesNear(st.x, this.seed)).forEach(function (b) {
-      if (seen[b.x]) return; seen[b.x] = 1;
+      if (reading || seen[b.x]) return; seen[b.x] = 1;
       var bx = sx(b.x), by = sy(b.y), rh = b.r * px, rw = rh * 0.42;
       if (bx < -rh || bx > W + rh) return;
       var used = self.sim && self.sim.events.some(function (e) { return e.x === b.x; });
@@ -545,7 +558,7 @@
       var gst = this.ghost.sim.st, gx2 = sx(gst.x), gy2 = sy(gst.y);
       x.save(); x.globalAlpha = 0.55; glider(x, this.ghost.body.outline, gx2, gy2, clampAng(gst.a), GLIDER_SCALE * px * 0.85, { fill: GOLD, ink: '#b8860b', face: true }); x.restore();
       var apart = Math.hypot(gx2 - sx(st.x), gy2 - sy(st.y)) > 260;
-      if (!this.fx.passedGhost && apart && gx2 > 0 && gx2 < W) pill(x, "Today's best · Cloud " + this.ghost.cloud, gx2, gy2 - 110, 26, INK, 'rgba(255,226,150,0.95)');
+      if (!this.fx.passedGhost && apart && gx2 > 0 && gx2 < W) pill(x, 'Best ' + this.ghost.kind + ' today · Cloud ' + this.ghost.cloud, gx2, gy2 - 110, 26, INK, 'rgba(255,226,150,0.95)');
     }
     // the glider (pulled back on the slingshot while aiming)
     var gsx = sx(st.x), gsy = sy(st.y), ang = st.a || 0, size = GLIDER_SCALE * px;
@@ -567,6 +580,7 @@
       var kk2 = this.pull ? k : (Math.sin(this.t * 2.2) + 1) / 2 * 0.85;
       x.strokeStyle = 'rgba(255,255,255,0.35)'; x.lineWidth = 12; x.beginPath(); x.arc(gsx, gsy, size * 0.75, 0, 6.29); x.stroke();
       x.strokeStyle = GOLD; x.beginPath(); x.arc(gsx, gsy, size * 0.75, -Math.PI / 2, -Math.PI / 2 + kk2 * 6.28); x.stroke();
+      if (this.pull) pill(x, 'POWER ' + Math.round(k * 100) + '%', gsx, gsy - size * 0.75 - 34, 26, INK, GOLD);
       var pw = this.pull ? Math.max(0.12, k) : 0.85, pred = A.createFlight(this.body, { seed: this.seed, launch: pw, record: false });
       x.fillStyle = 'rgba(255,255,255,0.9)';
       for (var q = 0; q < 160; q++) { pred.step(false); if (q % 16 === 15) { x.beginPath(); x.arc(sx(pred.st.x), sy(pred.st.y), 7, 0, 6.29); x.fill(); } }
@@ -587,15 +601,13 @@
       var er = Math.max(10, size * 0.08);
       [-1, 1].forEach(function (e) { var ex = gsx + e * er * 1.3 - size * 0.12, ey = ly - size * 0.28; x.fillStyle = '#fff'; x.beginPath(); x.arc(ex, ey, er, 0, 6.29); x.fill(); x.strokeStyle = INK; x.lineWidth = 3; x.stroke(); var an = self.t * 14 * e; x.fillStyle = INK; x.beginPath(); x.arc(ex + Math.cos(an) * er * 0.45, ey + Math.sin(an) * er * 0.45, er * 0.45, 0, 6.29); x.fill(); });
     };
-    if (this.state === 'land') {
-      // drawn after the cloud sea, below
-    } else {
-      if (this.state === 'read' && this.profile) windTunnel(x, this.profile, gsx, gsy, size, this.t);
+    var drawFlying = function () {
       x.save(); x.translate(gsx, gsy); x.scale(sqx, sqy);
-      if (!reading) { x.save(); x.globalAlpha = 0.22; glider(x, this.body.outline, 14, 22, clampAng(ang), size, { fill: '#0b2a5c', ink: '#0b2a5c' }); x.restore(); }
-      glider(x, this.body.outline, 0, 0, clampAng(ang), size, { fill: this.fill, face: true, blink: (this.t % 3.2) < 0.12, look: this.holding ? 1 : (this.state === 'aim' ? 0 : -0.5) });
+      if (!reading) { x.save(); x.globalAlpha = 0.22; glider(x, self.body.outline, 14, 22, clampAng(ang), size, { fill: '#0b2a5c', ink: '#0b2a5c' }); x.restore(); }
+      glider(x, self.body.outline, 0, 0, clampAng(ang), size, { fill: self.fill, face: true, blink: (self.t % 3.2) < 0.12, look: self.holding ? 1 : (self.state === 'aim' ? 0 : -0.5) });
       x.restore();
-    }
+    };
+    if (this.state === 'read' && this.profile) windTunnel(x, this.profile, gsx, gsy, size, this.t);
     // particles
     fx.parts.forEach(function (p) {
       x.globalAlpha = Math.max(0, Math.min(1, p.life));
@@ -605,7 +617,8 @@
     });
     // cloud sea (the ground)
     cloudLayer(x, (cam.x * px) % 100000, sy(0) - 20, '#ffffff', 'rgba(20,70,140,0.18)', 80, 210, 5);
-    if (this.state === 'land') drawLanded();
+    // the glider goes in front of the cloud sea, so a bounce or a low swoop is never hidden
+    if (this.state === 'land') { if (this.stateT < 1.0) drawLanded(); } else drawFlying();
     // near wisps and speed lines when fast
     if (this.sim && !reading) {
       var spd = Math.hypot(this.sim.st.vx, this.sim.st.vy);
@@ -626,8 +639,9 @@
       }
       card(x, b, PAPER);
       text(x, this.readCaption, b.x + b.w / 2, b.y + 62, 48, INK, 'center', '700', b.w - 60);
-      var rows = [['LIFT', s.lift, '#2fb36b', 'more = further', s.lift], ['DRAG', s.drag, '#ff6b5e', 'less = further', 1 - s.drag], ['BALANCE', s.balance, '#2c9be0', 'more = steadier', s.balance]];
-      var worst = rows.reduce(function (m, r, i) { return r[4] < rows[m][4] ? i : m; }, 0);
+      var bk = this.kind === 'bouncer';
+      var rows = [['GLIDE', s.lift, '#2fb36b', 'slim = sails far', s.lift], ['BOUNCE', s.bounce, '#a35cff', 'round = springs', s.bounce], ['DRAG', s.drag, '#ff6b5e', 'spiky = slower', 1 - s.drag]];
+      var worst = bk ? 1 : 0;
       rows.forEach(function (r, i) {
         var y = b.y + 145 + i * 64, fill = Math.min(1, Math.max(0, (this.stateT - 0.25 * i) / 0.5));
         var kk = Math.min(1, 0.15 + 0.85 * r[1]) * fill;
@@ -637,7 +651,7 @@
         x.fillStyle = r[2]; roundRect(x, { x: b.x + 270, y: y - 17, w: Math.max(34, 380 * kk), h: 34 }, 17); x.fill();
         text(x, r[3], b.x + 670, y + 2, 28, 'rgba(19,40,74,0.6)', 'left', '600');
       }, this);
-      var tipLine = ['Weak spot: lift. Longer and slimmer flies further.', 'Weak spot: drag. Fewer bumps and spikes slip through the air.', 'Weak spot: balance. It will wobble, so steer gently.'][worst];
+      var tipLine = bk ? 'Your move: hold to dive into the clouds and BOING!' : 'Your move: hold to swoop into the gold rings.';
       text(x, tipLine, b.x + b.w / 2, b.y + b.h - 22, 28, '#c06a00', 'center', '600', b.w - 60);
       return;
     }
@@ -703,15 +717,16 @@
     x.save(); x.translate(b.x + b.w / 2, b.y + 172); x.scale(st, st); x.rotate(-0.03);
     text(x, 'CLOUD ' + f.cloud, 0, 0, 160, f.cloud === 9 ? '#d18a00' : BLUE, 'center'); x.restore();
     glider(x, this.body.outline, b.x + b.w / 2, b.y + 380 + Math.sin(this.t * 2) * 8, Math.sin(this.t * 1.5) * 0.08, 200, { fill: this.fill, face: true, blink: (this.t % 3.2) < 0.12 });
-    var line1 = Math.round(f.distance) + ' m in ' + f.time.toFixed(1) + ' s';
-    if (f.rings) line1 += ' · ' + f.rings + (f.rings === 1 ? ' gold ring' : ' gold rings');
+    var line1 = Math.round(f.distance) + ' m in ' + (f.time / A.P.playSpeed).toFixed(1) + ' s';
+    if (f.rings) line1 += ' · ' + f.rings + (f.rings === 1 ? ' ring' : ' rings');
+    if (f.bounces) line1 += ' · ' + f.bounces + (f.bounces === 1 ? ' bounce' : ' bounces');
     text(x, line1, b.x + b.w / 2, b.y + 548, 42, INK, 'center', '600', b.w - 80);
     var line2 = '';
-    if (this.ghost) { var gap = f.cloud - this.ghost.cloud; line2 = gap > 0 ? 'New best today! ' + gap + (gap === 1 ? ' cloud' : ' clouds') + ' past the old best' : gap === 0 ? 'Level with today\'s best!' : "Today's best is Cloud " + this.ghost.cloud + '. Can you catch it?'; }
-    else if (this.sky.count > 1) line2 = 'Further than ' + this.rank + '% of today';
+    if (this.ghost) { var gap = f.cloud - this.ghost.cloud; line2 = gap > 0 ? 'New best ' + this.kind + ' today, ' + gap + (gap === 1 ? ' cloud' : ' clouds') + ' past the old one!' : gap === 0 ? 'Level with the best ' + this.kind + ' today!' : 'Best ' + this.kind + ' today: Cloud ' + this.ghost.cloud + '. Can you catch it?'; }
+    else line2 = 'First ' + this.kind + ' today. Yours is the one to beat!';
     if (line2) text(x, line2, b.x + b.w / 2, b.y + 610, 36, 'rgba(19,40,74,0.75)', 'center', '600', b.w - 80);
     text(x, this.tip, b.x + b.w / 2, b.y + 672, 36, '#c06a00', 'center', '600', b.w - 80);
-    text(x, '+' + f.cloud + (f.cloud === 1 ? ' cloud' : ' clouds') + " for the booth's sunrise", b.x + b.w / 2, b.y + 726, 30, 'rgba(19,40,74,0.6)', 'center', '600');
+    text(x, "Your flight filled the booth's sunrise bar a little more", b.x + b.w / 2, b.y + 726, 30, 'rgba(19,40,74,0.6)', 'center', '600');
     var again = { x: AGAIN_BTN.x, y: b.y + 760, w: AGAIN_BTN.w, h: AGAIN_BTN.h };
     card(x, again, GOLD); text(x, 'Draw again', again.x + again.w / 2, again.y + again.h / 2 + 3, 56, INK, 'center');
     x.restore();

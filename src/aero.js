@@ -13,7 +13,8 @@
     launchSpeed: 14,      // m/s at full pull; a gentle pull throws slower (see launch)
     launchMin: 9,
     dt: 1 / 120,
-    maxTime: 25,          // s
+    maxTime: 25,          // s of flight time (bounces add a little; see bounce.extra)
+    playSpeed: 1.5,       // the game plays flights this much faster than real time: snappy at a booth
     kN: 0.7,              // plate force per m (used for wobble torque only)
     wobble: 0.05,
     maxWobble: 6,         // rad/s^2
@@ -42,6 +43,8 @@
     wireMass: 0.06,       // mass per metre of drawn line (capped, see inkCap)
     inkCap: 8,
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
+    // round, chunky shapes bounce off the cloud tops (slim ones sail, round ones boing): every shape has a way to go far
+    bounce: { max: 4, base: 0.0, round: 1.0, up: 4, gain: 1.7, angle: 0.62, decay: 0.9, minUp: 4, extra: 1 },
     thermals: { start: 24, every: 38, slope: 0.3, low: -20, high: -5, radius: 9, lift: 0 }
   };
 
@@ -229,6 +232,8 @@
     body.chord = chord; body.thick = thick;
     body.slim = slim;
     body.kL = P.minLift + (1 - P.minLift) * Math.pow(slim, 0.8);
+    // bounciness: the rounder and fuller, the springier (a stick or a thin wing just splashes in)
+    body.bounce = clamp01(P.bounce.base + P.bounce.round * Math.pow(1 - slim, 1.2));
     body.ink = Math.min(body.wire, P.inkCap);
     // frontal height table for angles of attack -90..90 deg
     body.front = [];
@@ -256,6 +261,7 @@
       lift: clamp01(body.kL),
       drag: clamp01((f.cd - P.cdBody) / 1.1),
       balance: clamp01(1 - twist),
+      bounce: body.bounce || 0,
       ld: lift / drag, weight: weight
     };
   }
@@ -293,7 +299,7 @@
     var seed = opts.seed || 1, record = opts.record !== false;
     var power = opts.launch == null ? 1 : Math.max(0, Math.min(1, opts.launch));
     var v0 = P.launchMin + (P.launchSpeed - P.launchMin) * power;
-    var st = { x: 0, y: P.cliffHeight, vx: v0, vy: 0.5 + 2 * power, a: 0, w: 0, t: 0, rings: 0 };
+    var st = { x: 0, y: P.cliffHeight, vx: v0, vy: 0.5 + 2 * power, a: 0, w: 0, t: 0, rings: 0, bounces: 0 };
     var used = {}, events = [];
     var f = {}, path = [], spinHits = 0, n = 0, steps = Math.round(P.maxTime / P.dt), holds = [];
     var fl = { st: st, done: false, path: path, holds: holds, events: events };
@@ -338,11 +344,22 @@
       st.up = up;
       if (record && (n % 4 === 0)) path.push({ t: st.t, x: st.x, y: st.y, a: st.a, up: up > 0.2 });
       n++;
+      // cloud tops: a bouncy shape springs back up; the faster it comes in (dive into it!) the higher it goes
+      if (st.y <= 0 && st.bounces < P.bounce.max && body.bounce > 0) {
+        var B = P.bounce, sp2 = len(st.vx, st.vy);
+        // a springy shape is flung off the cloud like off a trampoline: forward and up, faster if it dived in
+        var bs = Math.min(P.maxSpeed, (B.up + sp2 * B.gain) * body.bounce * Math.pow(B.decay, st.bounces));
+        var upv = bs * Math.sin(B.angle);
+        if (upv >= B.minUp) {
+          st.y = 0.01; st.vx = Math.max(st.vx, bs * Math.cos(B.angle)); st.vy = upv; st.a = B.angle * 0.5; st.w = 0; st.bounces++; steps += Math.round(B.extra / P.dt);
+          events.push({ t: st.t, type: 'bounce', x: st.x, y: 0, speed: upv });
+        }
+      }
       if (st.y <= 0 || n >= steps) fl.done = true;
       return st;
     };
     fl.result = function () {
-      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice(), rings: st.rings };
+      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice(), rings: st.rings, bounces: st.bounces };
     };
     return fl;
   }
