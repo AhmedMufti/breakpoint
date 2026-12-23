@@ -11,8 +11,9 @@
     "frames": "node tools/frames.js"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "jsdom": "^24.1.0",
-    "@napi-rs/canvas": "^1.2.1"
+    "qrcode-generator": "^2.0.4"
   },
   "engines": {
     "node": ">=18"

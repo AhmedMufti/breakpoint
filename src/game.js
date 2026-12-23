@@ -1,7 +1,7 @@
 /* Drawn to Fly - the booth game: draw, read the wing, fly, land, join today's sky. */
 (function (root) {
   'use strict';
-  var A = root.DTF.aero, SKY = root.DTF.sky, AU = root.DTF.audio;
+  var A = root.DTF.aero, SKY = root.DTF.sky, AU = root.DTF.audio, PC = root.DTF.postcard;
   var W = 1920, H = 1080;                       // logical canvas
   var PAD = { x: 1010, y: 190, w: 780, h: 600 };
   var FLY_BTN = { x: 1010, y: 830, w: 520, h: 130 }, CLEAR_BTN = { x: 1570, y: 830, w: 220, h: 130 };
@@ -52,6 +52,8 @@
       this.holding = true;
     } else if (this.state === 'land' && this.stateT > 1.2) {
       if (inside(p, AGAIN_BTN) || this.stateT > 2) this.afterResult();
+    } else if (this.state === 'postcard') {
+      if (inside(p, AGAIN_BTN)) { try { root.history.replaceState(null, '', root.location.pathname + root.location.search); } catch (e) { /* fine */ } this.reset(); }
     } else if (this.state === 'sunrise' && this.stateT > 3) {
       this.reset();
     }
@@ -135,6 +137,10 @@
     this.rank = same.length ? Math.round(better / same.length * 100) : 100;
     this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, fill: this.fill, kind: kd });
     this.tip = tipFor(this.body, f);
+    // a postcard link for the fan's phone (QR on the result card); nothing leaves the booth unless they scan it
+    this.cardUrl = PC ? PC.link({ outline: this.body.outline, cloud: f.cloud, kind: kd, distance: f.distance, fill: Math.max(0, FILLS.indexOf(this.fill)) }) : null;
+    this.qr = null;
+    if (this.cardUrl && root.qrcode) { try { var qr = root.qrcode(0, 'M'); qr.addData(this.cardUrl); qr.make(); this.qr = qr; } catch (e) { this.qr = null; } }
     this.ambient = this.makeAmbient();
     AU.poof(); AU.boing(); var n = f.cloud; setTimeout(function () { AU.thud(); AU.result(n); }, 1150);
     this.landAt = { x: this.sim.st.x, y: 0 };
@@ -408,7 +414,7 @@
     x.fillStyle = '#0b2a5c'; x.fillRect(0, 0, this.c.width, this.c.height);
     x.setTransform(this.scale, 0, 0, this.scale, this.ox, this.oy);
     x.save(); x.beginPath(); x.rect(0, 0, W, H); x.clip();
-    if (this.state === 'draw') this.drawScreen(x); else if (this.state === 'sunrise') this.sunriseScreen(x); else this.flightScreen(x);
+    if (this.state === 'postcard') this.postcardScreen(x); else if (this.state === 'draw') this.drawScreen(x); else if (this.state === 'sunrise') this.sunriseScreen(x); else this.flightScreen(x);
     x.restore();
   };
   G.climbK = function () { return this.sky.sunrise ? 1 : Math.min(1, this.sky.climb / SKY.SUNRISE); };
@@ -716,7 +722,7 @@
     var st = T < 0.15 ? 2 - T / 0.15 : 1;
     x.save(); x.translate(b.x + b.w / 2, b.y + 172); x.scale(st, st); x.rotate(-0.03);
     text(x, 'CLOUD ' + f.cloud, 0, 0, 160, f.cloud === 9 ? '#d18a00' : BLUE, 'center'); x.restore();
-    glider(x, this.body.outline, b.x + b.w / 2, b.y + 380 + Math.sin(this.t * 2) * 8, Math.sin(this.t * 1.5) * 0.08, 200, { fill: this.fill, face: true, blink: (this.t % 3.2) < 0.12 });
+    glider(x, this.body.outline, b.x + b.w / 2 - (this.qr ? 60 : 0), b.y + 380 + Math.sin(this.t * 2) * 8, Math.sin(this.t * 1.5) * 0.08, 200, { fill: this.fill, face: true, blink: (this.t % 3.2) < 0.12 });
     var line1 = Math.round(f.distance) + ' m in ' + (f.time / A.P.playSpeed).toFixed(1) + ' s';
     if (f.rings) line1 += ' · ' + f.rings + (f.rings === 1 ? ' ring' : ' rings');
     if (f.bounces) line1 += ' · ' + f.bounces + (f.bounces === 1 ? ' bounce' : ' bounces');
@@ -727,10 +733,34 @@
     if (line2) text(x, line2, b.x + b.w / 2, b.y + 610, 36, 'rgba(19,40,74,0.75)', 'center', '600', b.w - 80);
     text(x, this.tip, b.x + b.w / 2, b.y + 672, 36, '#c06a00', 'center', '600', b.w - 80);
     text(x, "Your flight filled the booth's sunrise bar a little more", b.x + b.w / 2, b.y + 726, 30, 'rgba(19,40,74,0.6)', 'center', '600');
+    if (this.qr) {
+      var qn = this.qr.getModuleCount(), qs = 180, cell = qs / qn, qx = b.x + b.w - qs - 90, qy = b.y + 262;
+      x.fillStyle = '#ffffff'; roundRect(x, { x: qx - 22, y: qy - 22, w: qs + 44, h: qs + 44 }, 14); x.fill();
+      x.fillStyle = INK;
+      for (var qr2 = 0; qr2 < qn; qr2++) for (var qc = 0; qc < qn; qc++) if (this.qr.isDark(qr2, qc)) x.fillRect(qx + qc * cell, qy + qr2 * cell, Math.ceil(cell), Math.ceil(cell));
+      text(x, 'Scan to keep it!', qx + qs / 2, qy + qs + 50, 28, INK, 'center', '700');
+    }
     var again = { x: AGAIN_BTN.x, y: b.y + 760, w: AGAIN_BTN.w, h: AGAIN_BTN.h };
     card(x, again, GOLD); text(x, 'Draw again', again.x + again.w / 2, again.y + again.h / 2 + 3, 56, INK, 'center');
     x.restore();
     if (this.justRose) pill(x, 'Your flight broke the booth through to the sunrise!', W / 2, 60, 44, INK, GOLD);
+  };
+
+  // ---------- postcard (opened on a fan's phone from the QR code) ----------
+  G.showPostcard = function (card) { this.card = card; this.setState('postcard'); };
+  G.postcardScreen = function (x) {
+    var c = this.card, g = x.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#1f63c9'); g.addColorStop(1, '#bfe1ff'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+    cloudLayer(x, this.t * 20, H - 260, '#ffffff', 'rgba(20,70,140,0.15)', 80, 210, 5);
+    var b = { x: 360, y: 70, w: 1200, h: 820 };
+    card(x, b, PAPER);
+    text(x, 'My drawing flew to', b.x + b.w / 2, b.y + 80, 52, INK, 'center', '600');
+    text(x, 'CLOUD ' + c.cloud, b.x + b.w / 2, b.y + 200, 150, c.cloud === 9 ? '#d18a00' : BLUE, 'center');
+    glider(x, c.outline, b.x + b.w / 2, b.y + 440 + Math.sin(this.t * 2) * 10, Math.sin(this.t * 1.5) * 0.08, 300, { fill: FILLS[c.fill % FILLS.length], face: true, blink: (this.t % 3.2) < 0.12 });
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    text(x, 'A ' + c.kind + ' · ' + c.distance + ' m · ' + months[c.when.getUTCMonth()] + ' ' + c.when.getUTCDate() + ', ' + c.when.getUTCFullYear(), b.x + b.w / 2, b.y + 650, 44, INK, 'center', '600');
+    text(x, 'Drawn to Fly at the Cloud9 fan booth', b.x + b.w / 2, b.y + 720, 36, 'rgba(19,40,74,0.65)', 'center', '600');
+    card(x, AGAIN_BTN, GOLD); text(x, 'Draw your own', AGAIN_BTN.x + AGAIN_BTN.w / 2, AGAIN_BTN.y + AGAIN_BTN.h / 2 + 3, 52, INK, 'center');
   };
 
   // ---------- loop ----------
@@ -742,6 +772,8 @@
   function boot() {
     var c = document.getElementById('game'), g = new Game(c);
     root.DTF.game = g;
+    var pcard = PC && PC.fromHash(root.location.hash);
+    if (pcard) g.showPostcard(pcard);
     (function loop(now) { g.frame(now); root.requestAnimationFrame(loop); })(root.performance.now());
     return g;
   }

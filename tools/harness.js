@@ -19,7 +19,7 @@ function load(opts) {
     if (!b || b.width !== w || b.height !== h) { b = createCanvas(w, h); backing.set(el, b); }
     return b;
   };
-  const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://localhost/drawn-to-fly/index.html',
+  const dom = new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true, url: opts.url || 'http://localhost/drawn-to-fly/index.html',
     beforeParse(win) {
       win.requestAnimationFrame = cb => { raf.push(cb); return raf.length; };
       win.performance.now = () => now;

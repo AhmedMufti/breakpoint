@@ -52,3 +52,21 @@ test('an idle pad replays a fan glider, and a tap goes back to drawing', () => {
   assert.strictEqual(g.sky.count, count, 'a replay never adds to the sky');
   assert.deepStrictEqual(h.errors, []);
 });
+
+test('the result card carries a QR postcard that opens the same glider on a phone', () => {
+  const pc = require('../src/postcard.js');
+  const h = load(); const g = h.game;
+  draw(h, oval(1400, 510, 200, 170));
+  g.launch();
+  for (let t = 0; t < 40000 && g.state !== 'land'; t += 16) h.step(16);
+  assert.ok(g.qr && g.cardUrl, 'QR made');
+  assert.match(g.cardUrl, /^http:\/\/localhost\/drawn-to-fly\/index\.html#p=[A-Za-z0-9_-]+$/);
+  const card = pc.fromHash(g.cardUrl.slice(g.cardUrl.indexOf('#')));
+  assert.strictEqual(card.cloud, g.flight.cloud);
+  assert.strictEqual(card.kind, g.kind);
+  // open it as a phone would
+  const p = load({ url: g.cardUrl });
+  p.step(100);
+  assert.strictEqual(p.game.state, 'postcard');
+  assert.deepStrictEqual(h.errors.concat(p.errors), []);
+});

@@ -60,3 +60,5 @@ if (h.errors.length) { console.error(h.errors.join('\n')); process.exitCode = 1;
 g.afterResult && (g.mineAt = true, g.mineUntil = g.t + 8, g.ambient = g.makeAmbient());
 h.step(200); save('12-draw-you-tag');
 g.startSunrise(); h.step(4500); save('13-sunrise');
+// what a fan sees after scanning the QR on the result card (frame 10)
+if (g.cardUrl) { const p = load({ url: g.cardUrl }); p.step(600); p.shot(path.join(out, '15-postcard.png')); console.log('wrote 15-postcard'); }
