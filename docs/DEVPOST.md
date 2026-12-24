@@ -17,14 +17,14 @@ Booth games are usually aim trainers: the crowd watches someone's reflexes for 6
 - **A rival from the first throw.** Each kind has its own best of the day, flying beside you as a gold ghost. Before anyone has played, you race the booth crew's own glider and bouncer.
 - **Take it home.** The result card shows a QR code. Scan it and your own drawing opens on your phone as a postcard. The drawing travels inside the link: no app, no account, no server, nothing stored.
 - **Together to the sunrise.** Every drawing joins today's shared sky on the draw screen. Every flight fills the booth's bar, and when it is full, all of the day's drawings fly into a rising sun together, the one that filled it tagged YOU.
-- **Built for a booth.** One HTML file, no install, works offline on a tablet; flights last about 15 seconds; an idle replay pulls people in; staff keys for the finale [and moderation and stats, from the Junie session].
+- **Built for a booth.** One HTML file, no install, works offline on a tablet; flights last about 15 seconds; an idle replay pulls people in; staff keys play the finale (Shift+S), take down the last drawing (H) and show the day's numbers (D).
 
 ## How we built it
 - Plain JavaScript and canvas, no engine. The physics (`src/aero.js`) is deterministic: the same drawing and the same holds always fly the same way.
 - The drawing becomes a body: we measure how slim and how round it is, how much ink it has, and how it sits in the wind. Lift comes from slimness, drag from frontal height and bluntness, bounce from roundness. Each drawing's own glide path is measured in a quick probe flight, and its gold rings are laid just under that path, so "swoop into the ring" always helps.
 - **The flight lab.** Because "draw anything" has to be fun for literally anything, every test run throws 2,600 random drawings in 13 families (potatoes, circles, stars, scribbles, letters, spirals, hearts...) at the real physics. The gate: 95% must get past Cloud 2 and under 5% may tumble. Today it is 100% and 0%. It also checks that skill matters for both kinds.
-- 11 automated tests run the real game headless, including drawing, flying, landing, and opening the QR postcard link in a second page.
-- Developed in WebStorm, with Junie for [the staff moderation key and the booth stats overlay]. See the AI workflow write-up.
+- 13 automated tests run the real game headless, including drawing, flying, landing, and opening the QR postcard link in a second page.
+- Updated in WebStorm: the staff keys were added, tested, flight-lab checked, committed and pushed there, and WebStorm's code analysis caught two blocks of dead code we then removed. See the AI workflow write-up.
 
 ## Methodology (how it solves the category's problem)
 An event mini game has to be understood in seconds, playable by anyone in under a minute, and worth watching from the aisle. We iterated in short rounds, each ending with fresh reviewers who had never seen the game: cold "passers-by" (a parent, a 13-year-old, a journalist) looking only at screenshots, and a harsh judge scoring against this hackathon's criteria. Their findings drove every round: the first version let long thin shapes always win, so round drawings became bouncers with their own move and their own best of the day; text that piled up became one callout at a time; the read screen became one glider-to-bouncer scale.
@@ -46,4 +46,4 @@ Reviewers who have never seen your game are worth more than your own playtests: 
 Initials on your glider in the sky, the postcard replaying your actual flight (the physics is deterministic, so the holds fit in the link too), and a Cloud9-hosted booth leaderboard.
 
 ## Built with
-JavaScript, HTML5 canvas, Web Audio, Node.js test runner, jsdom, @napi-rs/canvas, qrcode-generator, ffmpeg, WebStorm, Junie, Claude Code.
+JavaScript, HTML5 canvas, Web Audio, Node.js test runner, jsdom, @napi-rs/canvas, qrcode-generator, ffmpeg, WebStorm, Claude Code.

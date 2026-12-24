@@ -19,7 +19,7 @@ A booth mini game for the Cloud9 x JetBrains "Sky's The Limit" hackathon (Catego
 
 - Online: the GitHub Pages link on the Devpost page.
 - Offline: open `dist/drawn-to-fly.html` (one file, no install, no server). Touch screens and tablets work best; a mouse works too.
-- Staff keys: `Shift+S` plays the sunrise finale.
+- Staff keys on the draw screen: `Shift+S` plays the sunrise finale, `H` takes down the last drawing, `D` shows today's numbers.
 - A booth running from a file can point the QR postcards at an online copy with `?card=https://.../index.html`.
 
 ## Develop
@@ -28,7 +28,7 @@ Open the folder in WebStorm (or any JetBrains IDE). Node 18+.
 
 ```
 npm install      # dev tools for headless tests, screenshots and video
-npm test         # physics, game flow, QR postcard round trip (11 tests)
+npm test         # physics, game flow, QR postcard round trip (13 tests)
 npm run lab      # flight lab: 2,600 random drawings thrown at the physics
 npm run frames   # renders the key screens to PNG without a browser
 npm run build    # writes dist/drawn-to-fly.html

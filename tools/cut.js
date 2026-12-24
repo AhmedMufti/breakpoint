@@ -45,8 +45,8 @@ const parts = [
 ];
 if (postcard) parts.push(card('c4', 'Take your drawing home', 'scan the QR: no app, no account, no server', 2.0), still('pc', postcard, 3));
 parts.push(
-  card('c5', 'Built in WebStorm with Junie', '11 tests and a flight lab on every run', 2.2),
-  slot('webstorm-recording.mp4', 'slot-webstorm', '[ WEBSTORM + JUNIE: 30 s ]', 'tests in the runner, Junie adds a booth feature, commit', 30),
+  card('c5', 'Updated in WebStorm', 'two staff features, 13 tests, flight lab, commit and push', 2.2),
+  slot('webstorm-recording.mp4', 'slot-webstorm', '[ WEBSTORM: 30 s ]', 'staff keys added, tests, flight lab, commit and push', 30),
   'flight-lab.mp4',
   card('c6', 'Together to the sunrise', "every flight fills the booth's bar", 2.0), 'sunrise.mp4',
   card('c7', 'Drawn to Fly', 'a booth game for Cloud9 fans', 3));
