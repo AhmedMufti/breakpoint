@@ -21,6 +21,7 @@
   var SUNRISE = 270; // sum of clouds reached by today's flights that breaks the sky open
   function add(s, flight) {
     s.flights.push({ o: simplify(flight.outline), c: flight.cloud, d: Math.round(flight.distance), name: flight.name || '', fill: flight.fill || '', k: flight.kind || 'glider' });
+    s.flights[s.flights.length - 1].t = Date.now(); // when it flew, for the staff stats
     if (s.flights.length > MAX) s.flights.shift();
     s.count++; s.climb += flight.cloud; if (flight.distance > s.best) s.best = Math.round(flight.distance);
     var justRose = !s.sunrise && s.climb >= SUNRISE;
@@ -29,6 +30,28 @@
     return justRose;
   }
   var api = { load: load, save: save, add: add, SUNRISE: SUNRISE };
+  // staff key H: take the newest drawing out of today's sky (for anything that shouldn't be up there)
+  function removeLast(s) {
+    var f = s.flights.pop();
+    if (!f) return null;
+    s.count = Math.max(0, s.count - 1);
+    s.climb = Math.max(0, s.climb - (f.c || 0));
+    s.best = s.flights.reduce(function (m, g) { return Math.max(m, g.d || 0); }, 0);
+    save(s);
+    return f;
+  }
+  // staff key D: today's numbers at a glance
+  function stats(s, now) {
+    var fl = s.flights, hour = (now || Date.now()) - 3600000;
+    var gliders = fl.filter(function (f) { return f.k !== 'bouncer'; }).length;
+    var avg = fl.length ? fl.reduce(function (a, f) { return a + (f.c || 0); }, 0) / fl.length : 0;
+    return {
+      flown: s.count, gliders: gliders, bouncers: fl.length - gliders,
+      avgCloud: Math.round(avg * 10) / 10, best: s.best,
+      lastHour: fl.filter(function (f) { return f.t && f.t >= hour; }).length
+    };
+  }
+  api.removeLast = removeLast; api.stats = stats;
   root.DTF = root.DTF || {}; root.DTF.sky = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

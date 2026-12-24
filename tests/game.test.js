@@ -70,3 +70,29 @@ test('the result card carries a QR postcard that opens the same glider on a phon
   assert.strictEqual(p.game.state, 'postcard');
   assert.deepStrictEqual(h.errors.concat(p.errors), []);
 });
+
+test('staff key H takes the last drawing out of today\'s sky', () => {
+  const h = load(); const g = h.game;
+  draw(h, oval(1400, 510, 250, 120)); g.launch();
+  for (let t = 0; t < 40000 && g.state !== 'land'; t += 16) h.step(16);
+  g.afterResult();
+  const n = g.sky.count, len = g.sky.flights.length;
+  assert.ok(n >= 1);
+  h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'h' }));
+  assert.strictEqual(g.sky.count, n - 1);
+  assert.strictEqual(g.sky.flights.length, len - 1);
+  assert.strictEqual(g.msg, 'Removed the last drawing');
+  assert.deepStrictEqual(h.errors, []);
+});
+
+test('staff key D toggles the booth stats panel without errors', () => {
+  const h = load(); const g = h.game;
+  h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'd' }));
+  assert.strictEqual(g.showStats, true);
+  h.step(100);
+  const st = require('../src/sky.js').stats(g.sky);
+  assert.ok(st.gliders + st.bouncers <= g.sky.flights.length);
+  h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'D' }));
+  assert.strictEqual(g.showStats, false);
+  assert.deepStrictEqual(h.errors, []);
+});

@@ -37,6 +37,8 @@
     c.addEventListener('pointerup', function (e) { self.pointerUp(pos(e)); });
     c.addEventListener('pointercancel', function (e) { self.pointerUp(pos(e)); });
     root.addEventListener('keydown', function (e) { if (e.key === ' ') self.holding = self.state === 'fly'; if (e.key === 'Enter' && self.state === 'draw') self.launch(); if ((e.key === 'S' || e.key === 's') && e.shiftKey && self.state === 'draw' && self.sky.flights.length) self.startSunrise(); });
+    // booth staff keys on the draw screen: H takes down the last drawing, D shows today's numbers
+    root.addEventListener('keydown', function (e) { if (self.state !== 'draw') return; if (e.key === 'h' || e.key === 'H') self.hideLast(); if (e.key === 'd' || e.key === 'D') self.showStats = !self.showStats; });
     root.addEventListener('keyup', function (e) { if (e.key === ' ') self.holding = false; });
     root.addEventListener('resize', function () { self.resize(); });
   };
@@ -156,6 +158,13 @@
     if (this.justRose) { this.justRose = false; this.startSunrise(); return; }
     this.mineAt = true; this.mineUntil = this.t + 8; this.ambient = this.makeAmbient();
     this.reset();
+  };
+  G.hideLast = function () {
+    var gone = SKY.removeLast(this.sky);
+    this.ambient = this.makeAmbient();
+    this.msg = gone ? 'Removed the last drawing' : 'Nothing to remove yet';
+    this.msgT = 2.4;
+    return gone;
   };
   // the whole booth broke through: every glider of the day flies across a rising sun together
   G.startSunrise = function () {
@@ -488,10 +497,21 @@
       text(x, 'FLY!', 0, 4, 84, INK, 'center'); x.restore();
       card(x, CLEAR_BTN, 'rgba(255,255,255,0.92)'); text(x, 'Clear', CLEAR_BTN.x + CLEAR_BTN.w / 2, CLEAR_BTN.y + CLEAR_BTN.h / 2 + 3, 46, INK, 'center');
     }
+    if (this.showStats) this.drawStats(x);
     if (this.msgT > 0) {
       var mb = { x: PAD.x + 90, y: PAD.y + PAD.h / 2 - 70, w: PAD.w - 180, h: 140 };
       card(x, mb, '#ff6b5e'); text(x, this.msg, mb.x + mb.w / 2, mb.y + mb.h / 2 + 3, 46, '#ffffff', 'center', '700', mb.w - 40);
     }
+  };
+  G.drawStats = function (x) {
+    var st = SKY.stats(this.sky), b = { x: 1180, y: 230, w: 620, h: 330 };
+    card(x, b, 'rgba(8,30,70,0.88)', 26);
+    text(x, 'Booth today (staff)', b.x + 36, b.y + 52, 38, GOLD, 'left');
+    [['Drawings flown', st.flown], ['Gliders / bouncers', st.gliders + ' / ' + st.bouncers], ['Average cloud', st.avgCloud], ['Best distance', st.best + ' m'], ['Last hour', st.lastHour]].forEach(function (row, i) {
+      var y = b.y + 112 + i * 46;
+      text(x, row[0], b.x + 36, y, 30, 'rgba(255,255,255,0.85)', 'left', '600');
+      text(x, String(row[1]), b.x + b.w - 36, y, 32, '#ffffff', 'right');
+    });
   };
   G.drawClimb = function (x, b) {
     var s = this.sky, k = this.climbK();
