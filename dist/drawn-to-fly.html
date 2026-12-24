@@ -3161,12 +3161,6 @@ var qrcode = function() {
   function caption(body) {
     if (kindOf(body) === 'bouncer') return body.bounce > 0.8 ? 'A BOUNCER! Round and springy.' : 'A BOUNCER! Chunky and springy.';
     return body.slim > 0.72 ? 'A GLIDER! Long and slim.' : 'A GLIDER! A proper wing.';
-    var s = body.stats;
-    if (body.ink > 4.5) return 'Lots of edges: it will brake hard.';
-    if (body.slim > 0.72) return 'Long and slim: a real wing!';
-    if (body.slim < 0.3) return 'Round and puffy: it will float down.';
-    if (s.lift > 0.6) return 'Nice wing! Watch it glide.';
-    return 'Chunky but brave!';
   }
   function tipFor(body, f) {
     if (kindOf(body) === 'bouncer') return f.bounces ? 'Tip: hold to dive into the clouds. Faster in, bigger BOING!' : 'Tip: dive into the clouds to bounce. Rounder bounces higher!';
@@ -3439,7 +3433,6 @@ var qrcode = function() {
         x.restore();
         if (i < 2) text(x, '→', pc[0] + 95, cy, 48, 'rgba(19,40,74,0.35)', 'center');
       });
-      if (false && this.lastStrokes) { x.save(); x.globalAlpha = 0.12; x.strokeStyle = INK; x.lineWidth = 10; x.lineJoin = 'round'; x.lineCap = 'round'; this.lastStrokes.forEach(function (s2) { x.beginPath(); s2.forEach(function (p, i) { if (i) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y); }); x.stroke(); }); x.restore(); }
     }
     x.lineJoin = 'round'; x.lineCap = 'round'; x.strokeStyle = INK; x.lineWidth = 10;
     this.strokes.forEach(function (s) { x.beginPath(); s.forEach(function (p, i) { if (i) x.lineTo(p.x, p.y); else x.moveTo(p.x, p.y); }); x.stroke(); });
