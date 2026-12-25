@@ -48,6 +48,8 @@
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
     // round, chunky shapes bounce off the cloud tops (slim ones sail, round ones boing): every shape has a way to go far
     bounce: { max: 5, base: 0.0, round: 1.0, up: 4, gain: 1.7, angle: 0.62, decay: 0.97, minUp: 4, heavy: 8, extra: 1, combo: 0.7 },
+    // what a drawing's look does in the air: big = heavy (keeps speed, sinks faster), small = light, spiky = turns sharp, a tail = steady
+    traits: { big: 520, small: 260, bigMass: 1.35, smallMass: 0.75, corners: 4, spikySteer: 1.7, tail: 0.45, tailStall: 0.08 },
     thermals: { start: 24, every: 38, slope: 0.3, low: -16, high: -6, radius: 9, lift: 0 }
   };
 
@@ -163,7 +165,16 @@
     var tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
     var minor = tr / 2 - disc, major = tr / 2 + disc;
     if (major > 0 && Math.sqrt(Math.max(0, minor) / major) < 0.06) return { error: 'stick' };
-    var body = { panels: panels, outline: outline, mass: M, inertia: I, wire: wire, fillArea: fillArea, flip: 1, spin0: 0 };
+    // traits the player can see on the read card, each with its own feel in the air
+    var corners = 0;
+    lines.forEach(function (l) { for (var c = 2; c < l.length; c++) { var ax_ = l[c - 1].x - l[c - 2].x, ay_ = l[c - 1].y - l[c - 2].y, bx_ = l[c].x - l[c - 1].x, by_ = l[c].y - l[c - 1].y, la = len(ax_, ay_), lb = len(bx_, by_); if (la > 1e-6 && lb > 1e-6 && (ax_ * bx_ + ay_ * by_) / (la * lb) < -0.2) corners++; } });
+    var openLen = 0, closedAny = false;
+    lines.forEach(function (l) { var a0 = l[0], b0 = l[l.length - 1], cl0 = l.length > 4 && len(a0.x - b0.x, a0.y - b0.y) < 0.18; if (cl0) closedAny = true; else { for (var q2 = 1; q2 < l.length; q2++) openLen += len(l[q2].x - l[q2 - 1].x, l[q2].y - l[q2 - 1].y); } });
+    var traits = { big: ext >= P.traits.big, small: ext < P.traits.small, spiky: corners >= P.traits.corners, tail: closedAny && openLen >= P.traits.tail };
+    if (traits.big) M *= P.traits.bigMass;
+    if (traits.small) M *= P.traits.smallMass;
+    var body = { panels: panels, outline: outline, mass: M, inertia: I, wire: wire, fillArea: fillArea, flip: 1, spin0: 0, traits: traits, corners: corners,
+      steerMul: traits.spiky ? P.traits.spikySteer : 1, stallAdd: traits.tail ? P.traits.tailStall : 0, wobbleMul: traits.tail ? 0.4 : 1 };
     orient(body);
     return body;
   }
@@ -183,7 +194,8 @@
     var q = 0.5 * 1.2 * V * V * P.area;
     var aal = Math.abs(al);
     var cl = body.kL * P.clSlope * Math.sin(2 * al);
-    if (aal > P.stall) cl *= Math.max(0.35, 1 - (aal - P.stall) * 2.2);
+    var stl = P.stall + (body.stallAdd || 0);
+    if (aal > stl) cl *= Math.max(0.35, 1 - (aal - stl) * 2.2);
     var h = frontal(body, al);
     var cd = P.cdFront * h * (0.2 + 0.8 * (1 - body.slim)) + P.cdInk * body.ink + P.cdInduced * cl * cl + P.cdBody;
     var L = q * cl, D = q * cd;
@@ -320,7 +332,7 @@
       st.u = u;
       // how long the nose has been held past the stall lately (the 'why did I fall' read)
       var aoa = Math.abs(wrap(st.a - Math.atan2(st.vy - up, ax)));
-      st.stallT = aoa > P.stall + 0.03 ? st.stallT + P.dt : Math.max(0, st.stallT - P.dt * 0.5);
+      st.stallT = aoa > P.stall + (body.stallAdd || 0) + 0.03 ? st.stallT + P.dt : Math.max(0, st.stallT - P.dt * 0.5);
       var up = thermalAt(st.x, st.y, seed);
       var ax = st.vx - P.breeze;
       aero(body, st.a, ax, st.vy - up, st.w, f);
@@ -337,12 +349,12 @@
       if (typeof input === 'number' && u !== 0) {
         // steering: the pointer asks for a climb or dive angle; the nose turns to fly it (overdo a climb and you stall)
         var want = u > 0 ? u * P.climbMax : u * P.maxDive;
-        off = P.trim + Math.min(1, Math.abs(u) * 2) * Math.max(-0.4, Math.min(P.pitchUp, P.steerGain * (want - gam)));
+        off = P.trim + Math.min(1, Math.abs(u) * 2) * Math.max(-0.4, Math.min(P.pitchUp, P.steerGain * (body.steerMul || 1) * (want - gam)));
       } else off = holding ? (gam > -P.maxDive ? P.trimHold : 0) : P.trim;
       var target = gam + off;
       var err = wrap(target - st.a);
       // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
-      var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
+      var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia)) * (body.wobbleMul || 1);
       var acc = wob + P.assist * err - P.damp * st.w;
       st.vx += (f.fx / body.mass) * P.dt;
       st.vy += (f.fy / body.mass - G - P.bounce.heavy * body.bounce * body.bounce) * P.dt;   // round ones drop like a ball

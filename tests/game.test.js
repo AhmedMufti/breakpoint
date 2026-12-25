@@ -157,3 +157,14 @@ test('staff key Shift+P records a pro run that the next fan races by name', () =
   assert.strictEqual(g.ghost.pro, 'Booth Pro');
   assert.deepStrictEqual(h.errors, []);
 });
+
+test('drawing traits: a big spiky drawing reads as BIG and SPIKY and flies differently from a small smooth one', () => {
+  const aero = require('../src/aero.js');
+  const shape = (r1, r2, spk) => { const p = []; for (let i = 0; i <= 48; i++) { const a = i / 48 * 6.283, rr = spk && i % 6 === 3 ? 1.5 : 1; p.push({ x: Math.cos(a) * r1 * rr, y: Math.sin(a) * r2 * rr }); } return [p]; };
+  const big = aero.makeBody(shape(320, 65, true)), small = aero.makeBody(shape(120, 25, false));
+  assert.ok(big.traits.big && big.traits.spiky, JSON.stringify(big.traits));
+  assert.ok(small.traits.small && !small.traits.spiky, JSON.stringify(small.traits));
+  assert.ok(big.mass > small.mass);
+  const fb = aero.fly(big, { seed: 3, launch: 0.9 }), fs = aero.fly(small, { seed: 3, launch: 0.9 });
+  assert.notStrictEqual(Math.round(fb.distance), Math.round(fs.distance));
+});

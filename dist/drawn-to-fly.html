@@ -115,6 +115,8 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
     fillMass: 0.0,         // extra mass for a closed, filled shape (per unit area)
     // round, chunky shapes bounce off the cloud tops (slim ones sail, round ones boing): every shape has a way to go far
     bounce: { max: 5, base: 0.0, round: 1.0, up: 4, gain: 1.7, angle: 0.62, decay: 0.97, minUp: 4, heavy: 8, extra: 1, combo: 0.7 },
+    // what a drawing's look does in the air: big = heavy (keeps speed, sinks faster), small = light, spiky = turns sharp, a tail = steady
+    traits: { big: 520, small: 260, bigMass: 1.35, smallMass: 0.75, corners: 4, spikySteer: 1.7, tail: 0.45, tailStall: 0.08 },
     thermals: { start: 24, every: 38, slope: 0.3, low: -16, high: -6, radius: 9, lift: 0 }
   };
 
@@ -230,7 +232,16 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
     var tr = sxx + syy, det = sxx * syy - sxy * sxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
     var minor = tr / 2 - disc, major = tr / 2 + disc;
     if (major > 0 && Math.sqrt(Math.max(0, minor) / major) < 0.06) return { error: 'stick' };
-    var body = { panels: panels, outline: outline, mass: M, inertia: I, wire: wire, fillArea: fillArea, flip: 1, spin0: 0 };
+    // traits the player can see on the read card, each with its own feel in the air
+    var corners = 0;
+    lines.forEach(function (l) { for (var c = 2; c < l.length; c++) { var ax_ = l[c - 1].x - l[c - 2].x, ay_ = l[c - 1].y - l[c - 2].y, bx_ = l[c].x - l[c - 1].x, by_ = l[c].y - l[c - 1].y, la = len(ax_, ay_), lb = len(bx_, by_); if (la > 1e-6 && lb > 1e-6 && (ax_ * bx_ + ay_ * by_) / (la * lb) < -0.2) corners++; } });
+    var openLen = 0, closedAny = false;
+    lines.forEach(function (l) { var a0 = l[0], b0 = l[l.length - 1], cl0 = l.length > 4 && len(a0.x - b0.x, a0.y - b0.y) < 0.18; if (cl0) closedAny = true; else { for (var q2 = 1; q2 < l.length; q2++) openLen += len(l[q2].x - l[q2 - 1].x, l[q2].y - l[q2 - 1].y); } });
+    var traits = { big: ext >= P.traits.big, small: ext < P.traits.small, spiky: corners >= P.traits.corners, tail: closedAny && openLen >= P.traits.tail };
+    if (traits.big) M *= P.traits.bigMass;
+    if (traits.small) M *= P.traits.smallMass;
+    var body = { panels: panels, outline: outline, mass: M, inertia: I, wire: wire, fillArea: fillArea, flip: 1, spin0: 0, traits: traits, corners: corners,
+      steerMul: traits.spiky ? P.traits.spikySteer : 1, stallAdd: traits.tail ? P.traits.tailStall : 0, wobbleMul: traits.tail ? 0.4 : 1 };
     orient(body);
     return body;
   }
@@ -250,7 +261,8 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
     var q = 0.5 * 1.2 * V * V * P.area;
     var aal = Math.abs(al);
     var cl = body.kL * P.clSlope * Math.sin(2 * al);
-    if (aal > P.stall) cl *= Math.max(0.35, 1 - (aal - P.stall) * 2.2);
+    var stl = P.stall + (body.stallAdd || 0);
+    if (aal > stl) cl *= Math.max(0.35, 1 - (aal - stl) * 2.2);
     var h = frontal(body, al);
     var cd = P.cdFront * h * (0.2 + 0.8 * (1 - body.slim)) + P.cdInk * body.ink + P.cdInduced * cl * cl + P.cdBody;
     var L = q * cl, D = q * cd;
@@ -387,7 +399,7 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
       st.u = u;
       // how long the nose has been held past the stall lately (the 'why did I fall' read)
       var aoa = Math.abs(wrap(st.a - Math.atan2(st.vy - up, ax)));
-      st.stallT = aoa > P.stall + 0.03 ? st.stallT + P.dt : Math.max(0, st.stallT - P.dt * 0.5);
+      st.stallT = aoa > P.stall + (body.stallAdd || 0) + 0.03 ? st.stallT + P.dt : Math.max(0, st.stallT - P.dt * 0.5);
       var up = thermalAt(st.x, st.y, seed);
       var ax = st.vx - P.breeze;
       aero(body, st.a, ax, st.vy - up, st.w, f);
@@ -404,12 +416,12 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
       if (typeof input === 'number' && u !== 0) {
         // steering: the pointer asks for a climb or dive angle; the nose turns to fly it (overdo a climb and you stall)
         var want = u > 0 ? u * P.climbMax : u * P.maxDive;
-        off = P.trim + Math.min(1, Math.abs(u) * 2) * Math.max(-0.4, Math.min(P.pitchUp, P.steerGain * (want - gam)));
+        off = P.trim + Math.min(1, Math.abs(u) * 2) * Math.max(-0.4, Math.min(P.pitchUp, P.steerGain * (body.steerMul || 1) * (want - gam)));
       } else off = holding ? (gam > -P.maxDive ? P.trimHold : 0) : P.trim;
       var target = gam + off;
       var err = wrap(target - st.a);
       // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
-      var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
+      var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia)) * (body.wobbleMul || 1);
       var acc = wob + P.assist * err - P.damp * st.w;
       st.vx += (f.fx / body.mass) * P.dt;
       st.vy += (f.fy / body.mass - G - P.bounce.heavy * body.bounce * body.bounce) * P.dt;   // round ones drop like a ball
@@ -3268,6 +3280,16 @@ var qrcode = function() {
     if (kind === 'bouncer') return st.vy < 0 ? -0.4 : 0;
     return 0.25;   // a steady, beatable pace (about Cloud 7): it never chases rings
   }
+  // the read card's chips: each trait the physics found, said with what it does
+  function traitChips(body) {
+    var t = body.traits || {}, out = [];
+    if (t.big) out.push('BIG: heavy, keeps its speed');
+    if (t.small) out.push('SMALL: light, floats');
+    if (t.spiky) out.push('SPIKY: turns sharp');
+    if (t.tail) out.push('TAIL: steady, stalls less');
+    if (!out.length) out.push(body.slim > 0.6 ? 'SMOOTH: low drag' : 'CHUNKY: sturdy');
+    return out.slice(0, 3);
+  }
   // every drawing is one of two kinds, each with its own move and its own best of the day
   function kindOf(body) { return body.bounce >= 0.45 ? 'bouncer' : 'glider'; }
   // what the read says: tied to the player's own drawing
@@ -3541,7 +3563,7 @@ var qrcode = function() {
     text(x, 'TO FLY', 104, 450, 168, GOLD, 'left');
     x.restore();
     text(x, 'Draw anything.', 112, 590, 62, '#ffffff', 'left');
-    text(x, 'Slim ones glide. Round ones bounce. Reach Cloud 9!', 112, 662, 35, 'rgba(255,255,255,0.92)', 'left', '600', 820);
+    text(x, 'Slim ones glide, round ones bounce. Race to Cloud 9!', 112, 662, 35, 'rgba(255,255,255,0.92)', 'left', '600', 820);
     this.drawClimb(x, { x: 104, y: 750, w: 820, h: 190 });
     // pad
     card(x, PAD, PAPER);
@@ -3652,22 +3674,28 @@ var qrcode = function() {
       text(x, String(row[1]), b.x + b.w - 36, y, 32, '#ffffff', 'right');
     });
   };
+  // today's board: the pro run (if staff recorded one) and the top drawings, plus the booth's shared climb to sunrise
+  var C9BLUE = '#1aa7ec';
   G.drawClimb = function (x, b) {
     var s = this.sky, k = this.climbK();
     card(x, b, PAPER, 26);
-    text(x, s.sunrise ? 'The booth reached the sunrise!' : 'Together to the sunrise', b.x + 36, b.y + 48, 42, INK, 'left');
-    // the sun, rising as the bar fills
-    var sunX = b.x + b.w - 80, sunY = b.y + 60 + (1 - k) * 22;
-    x.save(); x.beginPath(); x.rect(sunX - 60, b.y + 10, 120, 74); x.clip();
-    x.fillStyle = GOLD; x.beginPath(); x.arc(sunX, sunY + 20, 34, 0, 6.29); x.fill();
-    x.strokeStyle = GOLD; x.lineWidth = 6; x.lineCap = 'round';
-    for (var r = 0; r < 7; r++) { var an = Math.PI + r * Math.PI / 6; x.beginPath(); x.moveTo(sunX + Math.cos(an) * 46, sunY + 20 + Math.sin(an) * 46); x.lineTo(sunX + Math.cos(an) * 60, sunY + 20 + Math.sin(an) * 60); x.stroke(); }
-    x.restore();
-    var bar = { x: b.x + 36, y: b.y + 86, w: b.w - 72, h: 36 };
-    x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, bar, 18); x.fill();
-    var g = x.createLinearGradient(bar.x, 0, bar.x + bar.w, 0); g.addColorStop(0, '#ff9f68'); g.addColorStop(1, GOLD);
-    x.fillStyle = g; roundRect(x, { x: bar.x, y: bar.y, w: Math.max(36, bar.w * k), h: bar.h }, 18); x.fill();
-    text(x, s.sunrise ? 'Every glider today rode the sunrise.' : 'Every flight fills the bar. ' + Math.round(Math.min(s.climb, SKY.SUNRISE) / SKY.SUNRISE * 100) + '% of the way to sunrise!', b.x + 36, b.y + 155, 32, 'rgba(19,40,74,0.7)', 'left', '600', b.w - 72);
+    x.fillStyle = C9BLUE; roundRect(x, { x: b.x, y: b.y, w: b.w, h: 58 }, 26); x.fill(); x.fillRect(b.x, b.y + 30, b.w, 28);
+    text(x, "TODAY'S TOP DRAWINGS", b.x + 30, b.y + 31, 32, '#ffffff', 'left', '700');
+    var rows = [], pros = s.pros || {};
+    Object.keys(pros).forEach(function (kd) { var p = pros[kd]; rows.push({ o: p.o, c: p.c, d: p.d, fill: p.fill, pro: p.name }); });
+    s.flights.slice().sort(function (a, c) { return (c.d || 0) - (a.d || 0); }).slice(0, 3 - rows.length).forEach(function (f) { rows.push({ o: f.o, c: f.c, d: f.d, fill: f.fill }); });
+    if (!rows.length) text(x, 'No flights yet today. Yours could top the board!', b.x + 30, b.y + 104, 30, 'rgba(19,40,74,0.7)', 'left', '600', b.w - 60);
+    rows.forEach(function (r, i) {
+      var cx = b.x + 62 + i * 270, cy = b.y + 104;
+      glider(x, r.o, cx, cy, 0, 58, { fill: r.fill || FILLS[i % FILLS.length], width: 3 });
+      text(x, (r.pro ? r.pro : '#' + (i + 1 - Object.keys(pros).length)) + ' · Cloud ' + r.c, cx + 42, cy - 12, 26, r.pro ? C9BLUE : INK, 'left', '700', 175);
+      text(x, r.d + ' m', cx + 42, cy + 18, 24, 'rgba(19,40,74,0.65)', 'left', '600');
+    });
+    // the booth's shared climb, kept as one slim line
+    var bar = { x: b.x + 30, y: b.y + 146, w: b.w - 330, h: 18 };
+    x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, bar, 9); x.fill();
+    x.fillStyle = GOLD; roundRect(x, { x: bar.x, y: bar.y, w: Math.max(18, bar.w * k), h: bar.h }, 9); x.fill();
+    text(x, s.sunrise ? 'The booth reached the sunrise!' : 'Booth sunrise ' + Math.round(k * 100) + '%', bar.x + bar.w + 20, bar.y + 10, 24, 'rgba(19,40,74,0.75)', 'left', '700', 280);
   };
 
   // ---------- flight scene ----------
@@ -3832,6 +3860,11 @@ var qrcode = function() {
       }
       card(x, b, PAPER);
       text(x, this.readCaption, b.x + b.w / 2, b.y + 62, 48, INK, 'center', '700', b.w - 60);
+      // what else it saw in the drawing, and what each does in the air
+      var tl = traitChips(this.body), tw = 0; x.font = '700 24px ' + FONT;
+      tl.forEach(function (c) { tw += x.measureText(c).width + 24 * 1.4 + 16; });
+      var tx0 = b.x + b.w / 2 - tw / 2;
+      tl.forEach(function (c) { var w = x.measureText(c).width + 24 * 1.4; pill(x, c, tx0 + w / 2, b.y + 128, 24, '#ffffff', BLUE); tx0 += w + 16; });
       var bk = this.kind === 'bouncer';
       // one scale from GLIDER to BOUNCER; the marker slides to where this drawing landed on it
       var m = Math.min(1, this.stateT / 0.8), m2 = 1 - Math.pow(1 - m, 3), pos = 0.5 + Math.max(-0.46, Math.min(0.46, (s.bounce - 0.45) * 1.6)) * m2;

@@ -279,6 +279,16 @@
     if (kind === 'bouncer') return st.vy < 0 ? -0.4 : 0;
     return 0.25;   // a steady, beatable pace (about Cloud 7): it never chases rings
   }
+  // the read card's chips: each trait the physics found, said with what it does
+  function traitChips(body) {
+    var t = body.traits || {}, out = [];
+    if (t.big) out.push('BIG: heavy, keeps its speed');
+    if (t.small) out.push('SMALL: light, floats');
+    if (t.spiky) out.push('SPIKY: turns sharp');
+    if (t.tail) out.push('TAIL: steady, stalls less');
+    if (!out.length) out.push(body.slim > 0.6 ? 'SMOOTH: low drag' : 'CHUNKY: sturdy');
+    return out.slice(0, 3);
+  }
   // every drawing is one of two kinds, each with its own move and its own best of the day
   function kindOf(body) { return body.bounce >= 0.45 ? 'bouncer' : 'glider'; }
   // what the read says: tied to the player's own drawing
@@ -552,7 +562,7 @@
     text(x, 'TO FLY', 104, 450, 168, GOLD, 'left');
     x.restore();
     text(x, 'Draw anything.', 112, 590, 62, '#ffffff', 'left');
-    text(x, 'Slim ones glide. Round ones bounce. Reach Cloud 9!', 112, 662, 35, 'rgba(255,255,255,0.92)', 'left', '600', 820);
+    text(x, 'Slim ones glide, round ones bounce. Race to Cloud 9!', 112, 662, 35, 'rgba(255,255,255,0.92)', 'left', '600', 820);
     this.drawClimb(x, { x: 104, y: 750, w: 820, h: 190 });
     // pad
     card(x, PAD, PAPER);
@@ -663,22 +673,28 @@
       text(x, String(row[1]), b.x + b.w - 36, y, 32, '#ffffff', 'right');
     });
   };
+  // today's board: the pro run (if staff recorded one) and the top drawings, plus the booth's shared climb to sunrise
+  var C9BLUE = '#1aa7ec';
   G.drawClimb = function (x, b) {
     var s = this.sky, k = this.climbK();
     card(x, b, PAPER, 26);
-    text(x, s.sunrise ? 'The booth reached the sunrise!' : 'Together to the sunrise', b.x + 36, b.y + 48, 42, INK, 'left');
-    // the sun, rising as the bar fills
-    var sunX = b.x + b.w - 80, sunY = b.y + 60 + (1 - k) * 22;
-    x.save(); x.beginPath(); x.rect(sunX - 60, b.y + 10, 120, 74); x.clip();
-    x.fillStyle = GOLD; x.beginPath(); x.arc(sunX, sunY + 20, 34, 0, 6.29); x.fill();
-    x.strokeStyle = GOLD; x.lineWidth = 6; x.lineCap = 'round';
-    for (var r = 0; r < 7; r++) { var an = Math.PI + r * Math.PI / 6; x.beginPath(); x.moveTo(sunX + Math.cos(an) * 46, sunY + 20 + Math.sin(an) * 46); x.lineTo(sunX + Math.cos(an) * 60, sunY + 20 + Math.sin(an) * 60); x.stroke(); }
-    x.restore();
-    var bar = { x: b.x + 36, y: b.y + 86, w: b.w - 72, h: 36 };
-    x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, bar, 18); x.fill();
-    var g = x.createLinearGradient(bar.x, 0, bar.x + bar.w, 0); g.addColorStop(0, '#ff9f68'); g.addColorStop(1, GOLD);
-    x.fillStyle = g; roundRect(x, { x: bar.x, y: bar.y, w: Math.max(36, bar.w * k), h: bar.h }, 18); x.fill();
-    text(x, s.sunrise ? 'Every glider today rode the sunrise.' : 'Every flight fills the bar. ' + Math.round(Math.min(s.climb, SKY.SUNRISE) / SKY.SUNRISE * 100) + '% of the way to sunrise!', b.x + 36, b.y + 155, 32, 'rgba(19,40,74,0.7)', 'left', '600', b.w - 72);
+    x.fillStyle = C9BLUE; roundRect(x, { x: b.x, y: b.y, w: b.w, h: 58 }, 26); x.fill(); x.fillRect(b.x, b.y + 30, b.w, 28);
+    text(x, "TODAY'S TOP DRAWINGS", b.x + 30, b.y + 31, 32, '#ffffff', 'left', '700');
+    var rows = [], pros = s.pros || {};
+    Object.keys(pros).forEach(function (kd) { var p = pros[kd]; rows.push({ o: p.o, c: p.c, d: p.d, fill: p.fill, pro: p.name }); });
+    s.flights.slice().sort(function (a, c) { return (c.d || 0) - (a.d || 0); }).slice(0, 3 - rows.length).forEach(function (f) { rows.push({ o: f.o, c: f.c, d: f.d, fill: f.fill }); });
+    if (!rows.length) text(x, 'No flights yet today. Yours could top the board!', b.x + 30, b.y + 104, 30, 'rgba(19,40,74,0.7)', 'left', '600', b.w - 60);
+    rows.forEach(function (r, i) {
+      var cx = b.x + 62 + i * 270, cy = b.y + 104;
+      glider(x, r.o, cx, cy, 0, 58, { fill: r.fill || FILLS[i % FILLS.length], width: 3 });
+      text(x, (r.pro ? r.pro : '#' + (i + 1 - Object.keys(pros).length)) + ' · Cloud ' + r.c, cx + 42, cy - 12, 26, r.pro ? C9BLUE : INK, 'left', '700', 175);
+      text(x, r.d + ' m', cx + 42, cy + 18, 24, 'rgba(19,40,74,0.65)', 'left', '600');
+    });
+    // the booth's shared climb, kept as one slim line
+    var bar = { x: b.x + 30, y: b.y + 146, w: b.w - 330, h: 18 };
+    x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, bar, 9); x.fill();
+    x.fillStyle = GOLD; roundRect(x, { x: bar.x, y: bar.y, w: Math.max(18, bar.w * k), h: bar.h }, 9); x.fill();
+    text(x, s.sunrise ? 'The booth reached the sunrise!' : 'Booth sunrise ' + Math.round(k * 100) + '%', bar.x + bar.w + 20, bar.y + 10, 24, 'rgba(19,40,74,0.75)', 'left', '700', 280);
   };
 
   // ---------- flight scene ----------
@@ -843,6 +859,11 @@
       }
       card(x, b, PAPER);
       text(x, this.readCaption, b.x + b.w / 2, b.y + 62, 48, INK, 'center', '700', b.w - 60);
+      // what else it saw in the drawing, and what each does in the air
+      var tl = traitChips(this.body), tw = 0; x.font = '700 24px ' + FONT;
+      tl.forEach(function (c) { tw += x.measureText(c).width + 24 * 1.4 + 16; });
+      var tx0 = b.x + b.w / 2 - tw / 2;
+      tl.forEach(function (c) { var w = x.measureText(c).width + 24 * 1.4; pill(x, c, tx0 + w / 2, b.y + 128, 24, '#ffffff', BLUE); tx0 += w + 16; });
       var bk = this.kind === 'bouncer';
       // one scale from GLIDER to BOUNCER; the marker slides to where this drawing landed on it
       var m = Math.min(1, this.stateT / 0.8), m2 = 1 - Math.pow(1 - m, 3), pos = 0.5 + Math.max(-0.46, Math.min(0.46, (s.bounce - 0.45) * 1.6)) * m2;
