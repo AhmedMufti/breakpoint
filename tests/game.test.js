@@ -116,3 +116,29 @@ test('staff key Shift+C clears today\'s whole sky', () => {
   assert.strictEqual(g.sky.count, 0); assert.strictEqual(g.sky.flights.length, 0);
   assert.deepStrictEqual(h.errors, []);
 });
+
+test('steering: asking to climb keeps it higher than asking to dive', () => {
+  const aero = require('../src/aero.js');
+  const pts = []; for (let i = 0; i <= 30; i++) { const a = i / 30 * 6.28; pts.push({ x: Math.cos(a) * 200, y: Math.sin(a) * 25 }); }
+  const b = aero.makeBody([pts]);
+  const up = aero.createFlight(b, { seed: 3 }), down = aero.createFlight(b, { seed: 3, noRings: true });
+  const up2 = aero.createFlight(b, { seed: 3, noRings: true });
+  for (let i = 0; i < 360; i++) { up2.step(0.6); down.step(-0.8); }
+  assert.ok(up2.st.y > down.st.y + 5, `climb ${up2.st.y} vs dive ${down.st.y}`);
+});
+
+test('the best run replays its recorded path, and Fly it again relaunches the same drawing', () => {
+  const h = load(); const g = h.game; g.closeGuide();
+  draw(h, oval(1400, 510, 300, 60));
+  g.launch();
+  for (let t = 0; t < 60000 && g.state !== 'land'; t += 16) h.step(16);
+  assert.strictEqual(g.state, 'land');
+  const run = g.sky.runs[g.kind];
+  assert.ok(run && run.p.length > 20, 'run recorded');
+  for (let t = 0; t < 1500; t += 16) h.step(16);
+  g.pointerDown({ x: 700, y: 920 });   // Fly it again
+  assert.strictEqual(g.state, 'read');
+  for (let t = 0; t < 9000 && g.state !== 'fly'; t += 16) h.step(16);
+  assert.ok(g.ghost && g.ghost.path === g.sky.runs[g.kind].p, 'races the best run');
+  assert.deepStrictEqual(h.errors, []);
+});
