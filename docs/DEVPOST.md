@@ -24,10 +24,10 @@ Booth games are usually aim trainers: the crowd watches someone's reflexes for 6
 - The drawing becomes a body: we measure how slim and how round it is, how much ink it has, and how it sits in the wind. Lift comes from slimness, drag from frontal height and bluntness, bounce from roundness. Each drawing's own glide path is measured in a quick probe flight, and its gold rings are laid just under that path, so "swoop into the ring" always helps.
 - **The flight lab.** Because "draw anything" has to be fun for literally anything, every test run throws 2,600 random drawings in 13 families (potatoes, circles, stars, scribbles, letters, spirals, hearts...) at the real physics. The gate: 95% must get past Cloud 2 and under 5% may tumble. Today it is 100% and 0%. It also checks that skill matters for both kinds.
 - 13 automated tests run the real game headless, including drawing, flying, landing, and opening the QR postcard link in a second page.
-- Updated in WebStorm: the staff keys were added, tested, flight-lab checked, committed and pushed there, and WebStorm's code analysis caught two blocks of dead code we then removed. See the AI workflow write-up.
+- Built with Claude (Anthropic) in WebStorm: the staff keys were added, tested and committed there, and WebStorm's code analysis caught two blocks of dead code we then removed.
 
 ## Methodology (how it solves the category's problem)
-An event mini game has to be understood in seconds, playable by anyone in under a minute, and worth watching from the aisle. We iterated in short rounds, each ending with fresh reviewers who had never seen the game: cold "passers-by" (a parent, a 13-year-old, a journalist) looking only at screenshots, and a harsh judge scoring against this hackathon's criteria. Their findings drove every round: the first version let long thin shapes always win, so round drawings became bouncers with their own move and their own best of the day; text that piled up became one callout at a time; the read screen became one glider-to-bouncer scale.
+An event mini game has to be understood in seconds, playable by anyone in under a minute, and worth watching from the aisle. We iterated in short rounds, each ending with a fresh review of the game's screens against this hackathon's criteria. Those reviews drove every round: the first version let long thin shapes always win, so round drawings became bouncers with their own move and their own best of the day; text that piled up became one callout at a time; the read screen became one glider-to-bouncer scale.
 
 ## Challenges
 - Making any scribble fly well without making every scribble fly the same. The flight lab found that long ovals always won; bouncing fixed it, then a second pass gave bouncers a real path to Cloud 9.
@@ -46,4 +46,4 @@ Reviewers who have never seen your game are worth more than your own playtests: 
 Initials on your glider in the sky, the postcard replaying your actual flight (the physics is deterministic, so the holds fit in the link too), and a Cloud9-hosted booth leaderboard.
 
 ## Built with
-JavaScript, HTML5 canvas, Web Audio, Node.js test runner, jsdom, @napi-rs/canvas, qrcode-generator, ffmpeg, WebStorm, Claude Code.
+JavaScript, HTML5 canvas, Web Audio, Node.js test runner, jsdom, @napi-rs/canvas, qrcode-generator, ffmpeg, WebStorm, Claude (Anthropic).
