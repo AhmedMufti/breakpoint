@@ -344,6 +344,13 @@
         for (var q = 0; q < 14; q++) { var an2 = q / 14 * Math.PI * 2; fx.parts.push({ x: ev.x, y: ev.y, vx: Math.cos(an2) * 9, vy: Math.sin(an2) * 9, life: 0.7, r: 0.5, gold: true }); }
       }
       if (this.ghost && !fx.passedGhost && st.x > this.ghost.st.x + 3 && this.ghost.st.x > 30) { fx.passedGhost = true; if (!this.demo) { AU.ding(); AU.ring(); } fx.shake = 14; fx.flash = 0.35; this.pops.push({ text: 'YOU PASSED ' + (this.ghost.pro ? this.ghost.pro.toUpperCase() : this.ghost.crew ? 'THE PACE ' + this.kind.toUpperCase() : "TODAY'S BEST") + '!', t: 0, small: false }); for (var qq = 0; qq < 40; qq++) { var aq = qq / 40 * Math.PI * 2; fx.parts.push({ x: st.x, y: st.y, vx: Math.cos(aq) * (8 + qq % 5 * 3), vy: Math.sin(aq) * (8 + qq % 4 * 3) + 4, life: 1.2, r: 0.6, gold: true }); } }
+      if (!this.demo && this.body.traits) {
+        var tr = this.body.traits, hu = this.steerU(), sp0 = Math.hypot(st.vx, st.vy), said = fx.said || (fx.said = {});
+        if (tr.spiky && !said.spiky && Math.abs(hu) > 0.6 && this.stateT > 1) { said.spiky = 1; this.pops.push({ text: 'SPIKY: sharp turn!', t: 0, small: true }); }
+        else if (tr.big && !said.big && sp0 > 19) { said.big = 1; this.pops.push({ text: 'BIG: heavy and fast!', t: 0, small: true }); }
+        else if (tr.tail && !said.tail && hu > 0.6 && st.stallT < 0.05 && this.stateT > 1.5) { said.tail = 1; this.pops.push({ text: 'TAIL: steady, no stall!', t: 0, small: true }); }
+        else if (tr.small && !said.small && hu > 0.4 && this.stateT > 1.5) { said.small = 1; this.pops.push({ text: 'SMALL: light and floaty!', t: 0, small: true }); }
+      }
       if (this.stateT % 0.05 < dt) this.trail.push({ x: st.x, y: st.y });
       if (this.trail.length > 220) this.trail.shift();
       var c = A.cloudFor(st.x);
@@ -526,7 +533,7 @@
     this.ambient.forEach(function (g) {
       var gy = g.y + Math.sin(self.t * 0.8 + g.x * 0.01) * 10;
       glider(x, g.o, g.x, gy, g.a, g.s, { fill: g.fill, width: 3, face: labels });
-      if (labels && !(g.x > 1150 && g.x < 1650 && gy > 90)) { x.fillStyle = 'rgba(255,255,255,0.92)'; roundRect(x, { x: g.x - 50, y: gy + g.s * 0.42, w: 100, h: 30 }, 15); x.fill(); text(x, 'Cloud ' + g.c, g.x, gy + g.s * 0.42 + 16, 22, BLUE, 'center'); }
+      if (labels && !(g.x > 1150 && gy > 40)) { x.fillStyle = 'rgba(255,255,255,0.92)'; roundRect(x, { x: g.x - 50, y: gy + g.s * 0.42, w: 100, h: 30 }, 15); x.fill(); text(x, 'Cloud ' + g.c, g.x, gy + g.s * 0.42 + 16, 22, BLUE, 'center'); }
       if (labels && g.mine && self.t < self.mineUntil) pill(x, 'YOU', g.x - g.s * 0.9, gy, 26, INK, GOLD);
     });
     x.restore();
@@ -687,14 +694,14 @@
     rows.forEach(function (r, i) {
       var cx = b.x + 62 + i * 270, cy = b.y + 104;
       glider(x, r.o, cx, cy, 0, 58, { fill: r.fill || FILLS[i % FILLS.length], width: 3 });
-      text(x, (r.pro ? r.pro : '#' + (i + 1 - Object.keys(pros).length)) + ' · Cloud ' + r.c, cx + 42, cy - 12, 26, r.pro ? C9BLUE : INK, 'left', '700', 175);
+      text(x, (r.pro ? 'PRO ' + r.pro : '#' + (i + 1 - Object.keys(pros).length)) + ' · Cloud ' + r.c, cx + 42, cy - 12, 26, r.pro ? C9BLUE : INK, 'left', '700', 175);
       text(x, r.d + ' m', cx + 42, cy + 18, 24, 'rgba(19,40,74,0.65)', 'left', '600');
     });
     // the booth's shared climb, kept as one slim line
     var bar = { x: b.x + 30, y: b.y + 146, w: b.w - 330, h: 18 };
     x.fillStyle = 'rgba(19,40,74,0.1)'; roundRect(x, bar, 9); x.fill();
     x.fillStyle = GOLD; roundRect(x, { x: bar.x, y: bar.y, w: Math.max(18, bar.w * k), h: bar.h }, 9); x.fill();
-    text(x, s.sunrise ? 'The booth reached the sunrise!' : 'Booth sunrise ' + Math.round(k * 100) + '%', bar.x + bar.w + 20, bar.y + 10, 24, 'rgba(19,40,74,0.75)', 'left', '700', 280);
+    text(x, s.sunrise ? 'The booth reached the sunrise!' : 'Booth sunrise: ' + Math.round(k * 100) + '% filled', bar.x + bar.w + 20, bar.y + 10, 24, 'rgba(19,40,74,0.75)', 'left', '700', 280);
   };
 
   // ---------- flight scene ----------
@@ -877,7 +884,7 @@
       text(x, 'long & slim: sails', bar.x, bar.y + bar.h + 82, 26, 'rgba(19,40,74,0.6)', 'left', '600');
       text(x, 'BOUNCER', bar.x + bar.w, bar.y + bar.h + 44, 40, lit && bk ? '#7b35d6' : 'rgba(19,40,74,0.35)', 'right', '700');
       text(x, 'round & chunky: boings', bar.x + bar.w, bar.y + bar.h + 82, 26, 'rgba(19,40,74,0.6)', 'right', '600');
-      var tipLine = 'Your move: point ' + (this.touch ? 'your finger' : 'the mouse') + ' above it to climb, below it to dive' + (bk ? ' into the clouds: BOING!' : ' through the gold rings.');
+      var tipLine = bk ? 'Your move: point ' + (this.touch ? 'your finger' : 'the mouse') + ' below it to dive into the clouds: BOING!' : 'Your move: dive to speed up (and through gold rings), then climb.';
       text(x, tipLine, b.x + b.w / 2, b.y + b.h - 22, 28, '#c06a00', 'center', '600', b.w - 60);
       return;
     }
