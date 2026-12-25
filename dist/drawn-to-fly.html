@@ -497,6 +497,7 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
     try { s = JSON.parse(root.localStorage.getItem(KEY)); } catch (e) { s = null; }
     if (!s || s.day !== today()) s = { day: today(), flights: [], climb: 0, count: 0, best: 0, sunrise: false };
     if (!s.runs) s.runs = {};
+    if (!s.pros) s.pros = {};
     return s;
   }
   function save(s) { try { root.localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* private mode: sky lives in memory */ } }
@@ -516,7 +517,9 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-s
     // the best run of each kind keeps its whole flight path, so the next fan races exactly what was flown
     var k = flight.kind || 'glider', old = s.runs && s.runs[k];
     if (!s.runs) s.runs = {};
-    if (flight.run && (!old || flight.distance > old.d || (flight.finished && old.fin && flight.time < old.time))) {
+    // a pro run recorded at the booth (staff key Shift+P): fans race it all day, whatever the distance
+    if (flight.run && flight.pro) { if (!s.pros) s.pros = {}; s.pros[k] = { o: s.flights[s.flights.length - 1].o, d: Math.round(flight.distance), c: flight.cloud, fin: !!flight.finished, time: Math.round(flight.time * 10) / 10, p: flight.run, fill: flight.fill || '', t: at, name: String(flight.pro).slice(0, 18) }; }
+    else if (flight.run && (!old || flight.distance > old.d || (flight.finished && old.fin && flight.time < old.time))) {
       s.runs[k] = { o: s.flights[s.flights.length - 1].o, d: Math.round(flight.distance), c: flight.cloud, fin: !!flight.finished, time: Math.round(flight.time * 10) / 10, p: flight.run, fill: flight.fill || '', t: at };
     }
     if (s.flights.length > MAX) s.flights.shift();
@@ -3031,7 +3034,7 @@ var qrcode = function() {
     c.addEventListener('pointercancel', function (e) { self.pointerUp(pos(e)); });
     root.addEventListener('keydown', function (e) { if (e.key === ' ') self.holding = self.state === 'fly'; if (e.key === 'Enter' && self.state === 'draw') self.launch(); if ((e.key === 'S' || e.key === 's') && e.shiftKey && self.state === 'draw' && self.sky.flights.length) self.startSunrise(); });
     // booth staff keys on the draw screen: H takes down the last drawing, D shows today's numbers
-    root.addEventListener('keydown', function (e) { if (self.state !== 'draw') return; if (e.key === 'h' || e.key === 'H') self.hideLast(); if (e.key === 'd' || e.key === 'D') self.showStats = !self.showStats; if ((e.key === 'C' || e.key === 'c') && e.shiftKey) self.clearSky(); if (e.key === '?') self.guide = true; });
+    root.addEventListener('keydown', function (e) { if (self.state !== 'draw') return; if (e.key === 'h' || e.key === 'H') self.hideLast(); if (e.key === 'd' || e.key === 'D') self.showStats = !self.showStats; if ((e.key === 'C' || e.key === 'c') && e.shiftKey) self.clearSky(); if ((e.key === 'P' || e.key === 'p') && e.shiftKey) self.askPro(); if (e.key === '?') self.guide = true; });
     root.addEventListener('keyup', function (e) { if (e.key === ' ') self.holding = false; if (/^(ArrowUp|ArrowDown|w|W|s|S)$/.test(e.key)) self.keyU = 0; });
     // keyboard steering too: up/W climbs, down/S dives
     root.addEventListener('keydown', function (e) { if (self.state !== 'fly') return; if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') self.keyU = 1; if (e.key === 'ArrowDown' || ((e.key === 's' || e.key === 'S') && !e.shiftKey)) self.keyU = -1; });
@@ -3129,12 +3132,12 @@ var qrcode = function() {
     this.cam = { x: 0, y: A.P.cliffHeight, z: 1.15 };
     this.ghost = null; this.steerY = null; this.keyU = 0; this.fingerDown = false;
     var kind = kindOf(this.body); this.kind = kind;
-    var best = this.sky.runs && this.sky.runs[kind];
+    var pro = !this.proNext && this.sky.pros && this.sky.pros[kind], best = pro || (this.sky.runs && this.sky.runs[kind]);
     if (!best) best = crewBest(kind);   // first of its kind today: race the pace run
     if (best && !this.demo) {
       var gs = best.o.map(function (l) { return l.map(function (p) { return { x: p[0] * 300, y: -p[1] * 300 }; }); });
       var gb = A.makeBody(gs, { minSize: 10 });
-      if (gb && !gb.error) this.ghost = { body: gb, path: best.p, cloud: best.c, d: best.d, fin: !!best.fin, time: best.time, kind: kind, crew: !!best.crew, i: 0, st: { x: 0, y: A.P.cliffHeight, a: 0 } };
+      if (gb && !gb.error) this.ghost = { body: gb, path: best.p, cloud: best.c, d: best.d, fin: !!best.fin, time: best.time, kind: kind, crew: !!best.crew, pro: best.name || null, i: 0, st: { x: 0, y: A.P.cliffHeight, a: 0 } };
     }
     this.cloudShown = 1; this.trail = []; this.inWarm = false; this.pops = [];
     if (!this.demo) { AU.launch(); AU.windStart(); }
@@ -3152,7 +3155,8 @@ var qrcode = function() {
     this.rankOf = same.length + 1; this.rankN = same.length + 1 - better;
     var run = []; f.path.forEach(function (q, i) { if (i % 3 === 0 || i === f.path.length - 1) run.push([Math.round(q.t * 100) / 100, Math.round(q.x * 10) / 10, Math.round(q.y * 10) / 10, Math.round(q.a * 100) / 100]); });
     this.beat = this.ghost ? (f.finished && this.ghost.fin ? (f.time < this.ghost.time ? 'faster' : 'slower') : f.distance > this.ghost.d ? 'farther' : 'shorter') : 'first';
-    this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, fill: this.fill, kind: kd, run: run, finished: f.finished, time: f.time });
+    this.justRose = SKY.add(this.sky, { outline: this.body.outline, cloud: f.cloud, distance: f.distance, fill: this.fill, kind: kd, run: run, finished: f.finished, time: f.time, pro: this.proNext || null });
+    if (this.proNext) { this.proSaved = this.proNext; this.proNext = null; } else this.proSaved = null;
     try { root.localStorage.setItem('dtf.flown', '1'); } catch (e) { /* fine */ }
     // say why the flight ended, in one line, with what to try next
     this.tip = f.end === 'finish' ? 'You made Cloud 9! Now race it faster: dive early to build speed.'
@@ -3188,7 +3192,15 @@ var qrcode = function() {
     }[k];
   };
   // staff key Shift+C: start today's sky over (every drawing on this device goes)
+  // staff key Shift+P: the next flight is a pro's run (a Cloud9 player at the booth); fans race it all day
+  G.askPro = function () {
+    var name = null; try { name = root.prompt ? root.prompt("Whose run is the next flight? (a Cloud9 player's name)") : null; } catch (e) { name = null; }
+    name = (name || '').trim().slice(0, 18);
+    this.proNext = name || null;
+    this.msg = name ? 'Next flight is ' + name + "'s pro run" : 'No pro run set'; this.msgT = 2.4;
+  };
   G.clearSky = function () {
+    this.sky.pros = {}; this.sky.runs = {};
     this.sky.flights = []; this.sky.count = 0; this.sky.climb = 0; this.sky.best = 0; this.sky.sunrise = false;
     SKY.save(this.sky); this.ambient = this.makeAmbient();
     this.msg = "Cleared today's sky"; this.msgT = 2.4;
@@ -3310,7 +3322,7 @@ var qrcode = function() {
         this.pops.push({ text: 'WHOOSH!', t: 0, small: true });
         for (var q = 0; q < 14; q++) { var an2 = q / 14 * Math.PI * 2; fx.parts.push({ x: ev.x, y: ev.y, vx: Math.cos(an2) * 9, vy: Math.sin(an2) * 9, life: 0.7, r: 0.5, gold: true }); }
       }
-      if (this.ghost && !fx.passedGhost && st.x > this.ghost.st.x + 3 && this.ghost.st.x > 30) { fx.passedGhost = true; if (!this.demo) { AU.ding(); AU.ring(); } fx.shake = 14; fx.flash = 0.35; this.pops.push({ text: 'YOU PASSED ' + (this.ghost.crew ? 'THE PACE ' + this.kind.toUpperCase() : "TODAY'S BEST") + '!', t: 0, small: false }); for (var qq = 0; qq < 40; qq++) { var aq = qq / 40 * Math.PI * 2; fx.parts.push({ x: st.x, y: st.y, vx: Math.cos(aq) * (8 + qq % 5 * 3), vy: Math.sin(aq) * (8 + qq % 4 * 3) + 4, life: 1.2, r: 0.6, gold: true }); } }
+      if (this.ghost && !fx.passedGhost && st.x > this.ghost.st.x + 3 && this.ghost.st.x > 30) { fx.passedGhost = true; if (!this.demo) { AU.ding(); AU.ring(); } fx.shake = 14; fx.flash = 0.35; this.pops.push({ text: 'YOU PASSED ' + (this.ghost.pro ? this.ghost.pro.toUpperCase() : this.ghost.crew ? 'THE PACE ' + this.kind.toUpperCase() : "TODAY'S BEST") + '!', t: 0, small: false }); for (var qq = 0; qq < 40; qq++) { var aq = qq / 40 * Math.PI * 2; fx.parts.push({ x: st.x, y: st.y, vx: Math.cos(aq) * (8 + qq % 5 * 3), vy: Math.sin(aq) * (8 + qq % 4 * 3) + 4, life: 1.2, r: 0.6, gold: true }); } }
       if (this.stateT % 0.05 < dt) this.trail.push({ x: st.x, y: st.y });
       if (this.trail.length > 220) this.trail.shift();
       var c = A.cloudFor(st.x);
@@ -3518,6 +3530,9 @@ var qrcode = function() {
     cloudLayer(x, this.t * 8, 900, '#cfe9ff', 'rgba(20,70,140,0.18)', 70, 190, 1);
     cloudLayer(x, this.t * 18, 990, '#eef8ff', 'rgba(20,70,140,0.15)', 80, 230, 2);
     this.drawAmbient(x, 1, true);
+    var pros = this.sky.pros || {}, pn = (pros.glider || pros.bouncer || {}).name;
+    if (pn) pill(x, 'Race ' + pn + "'s run today!", 1240, 120, 30, INK, GOLD);
+    if (this.proNext) pill(x, 'Next flight: ' + this.proNext + "'s pro run", 1240, 120, 30, '#ffffff', '#7b35d6');
     if (this.sky.count) pill(x, 'Today\'s sky: ' + this.sky.count + (this.sky.count === 1 ? ' drawing' : ' drawings'), 1400, 176, 24, INK, 'rgba(255,250,240,1)');
     // title
     x.save(); x.shadowColor = 'rgba(8,30,70,0.35)'; x.shadowOffsetY = 8; x.shadowBlur = 0;
@@ -3603,20 +3618,20 @@ var qrcode = function() {
     var b = { x: 360, y: 120, w: 1200, h: 840 }, t = this.touch;
     card(x, b, PAPER);
     text(x, 'Race to Cloud 9 in 25 seconds', b.x + b.w / 2, b.y + 80, 62, INK, 'center', '700');
-    text(x, "Beat today's best drawing of your kind", b.x + b.w / 2, b.y + 140, 36, '#c06a00', 'center', '700');
+    text(x, "Beat today's best glider or bouncer", b.x + b.w / 2, b.y + 140, 36, '#c06a00', 'center', '700');
     var steps = [
-      ['Draw', t ? 'Draw any shape on the paper with your finger, then tap FLY!' : 'Hold the mouse button and drag on the paper to draw any shape, then click FLY!'],
-      ['Launch', t ? 'Drag back like a slingshot and let go.' : 'Click, drag back like a slingshot, and let go.'],
-      ['Steer', t ? 'Finger above your drawing climbs, below it dives. Point too high and you slow down.' : 'Mouse above your drawing climbs, below it dives. No clicking needed. Point too high and you slow down.']
+      ['Draw', t ? 'Draw any shape, then tap FLY!' : 'Draw any shape, then click FLY!'],
+      ['Launch', 'Pull it back and let go.'],
+      ['Steer', t ? 'Finger above it climbs, below it dives.' : 'Mouse above it climbs, below it dives. No clicking.']
     ];
     steps.forEach(function (s, i) {
       var y = b.y + 260 + i * 150;
       x.fillStyle = GOLD; x.beginPath(); x.arc(b.x + 120, y, 52, 0, 6.29); x.fill();
       text(x, String(i + 1), b.x + 120, y + 3, 62, INK, 'center', '700');
       text(x, s[0], b.x + 210, y - 34, 48, BLUE, 'left', '700');
-      text(x, s[1], b.x + 210, y + 26, 34, INK, 'left', '600', b.w - 260);
+      text(x, s[1], b.x + 210, y + 26, 38, INK, 'left', '600');
     });
-    text(x, 'Fly through gold rings for a big boost. Slim shapes glide, round ones bounce.', b.x + b.w / 2, b.y + 700, 34, INK, 'center', '700', b.w - 80);
+    text(x, 'Dive to speed up, then climb. Gold rings boost you.', b.x + b.w / 2, b.y + 700, 36, INK, 'center', '700', b.w - 80);
     var go = { x: b.x + b.w / 2 - 260, y: b.y + 745, w: 520, h: 76 };
     card(x, go, GOLD); text(x, (t ? 'Tap' : 'Click') + ' anywhere to start', go.x + go.w / 2, go.y + go.h / 2 + 3, 40, INK, 'center', '700');
   };
@@ -3685,7 +3700,7 @@ var qrcode = function() {
       if (i === 0) return;
       var gx = sx(d); if (gx < -140 || gx > W + 140) return;
       var passed = st.x >= d, top = sy(gateY(d)) - 40, rr = 62 * cam.z;
-      if (gx < 520 && top < 260) return;   // don't sit under the CLOUD n box
+      if (top < 200 || (gx < 520 && top < 260)) return;   // never under the race bar or the CLOUD n box
       if (self.banner && self.banner.n === i + 1) return;   // the banner is saying it already
       // a soft column of mist marks the line you cross
       var mg = x.createLinearGradient(gx - 40, 0, gx + 40, 0); mg.addColorStop(0, 'rgba(255,255,255,0)'); mg.addColorStop(0.5, passed ? 'rgba(255,226,150,0.35)' : 'rgba(255,255,255,0.28)'); mg.addColorStop(1, 'rgba(255,255,255,0)');
@@ -3725,9 +3740,9 @@ var qrcode = function() {
     // ghost of today's best
     if (this.ghost && !reading) {
       var gst = this.ghost.st, gx2 = sx(gst.x), gy2 = sy(gst.y);
-      x.save(); x.globalAlpha = 0.55; glider(x, this.ghost.body.outline, gx2, gy2, clampAng(gst.a), GLIDER_SCALE * px * 0.85, { fill: '#eef3fb', ink: '#7d8aa3', face: true }); x.restore();
+      x.save(); x.globalAlpha = 0.72; glider(x, this.ghost.body.outline, gx2, gy2, clampAng(gst.a), GLIDER_SCALE * px * 0.85, { fill: '#eef3fb', ink: '#3d4b68', face: true }); x.restore();
       var apart = Math.hypot(gx2 - sx(st.x), gy2 - sy(st.y)) > 260;
-      if (!this.fx.passedGhost && apart && !this.banner && gx2 > 0 && gx2 < W) { if (this.stateT < 4) pill(x, (this.ghost.crew ? 'Pace ' + this.kind : "Today's best") + ': beat it!', gx2, gy2 - 110, 26, INK, 'rgba(238,243,251,0.95)'); else text(x, this.ghost.crew ? 'pace' : 'best', gx2, gy2 - 80, 22, 'rgba(255,255,255,0.8)', 'center', '700'); }
+      if (!this.fx.passedGhost && apart && !this.banner && gx2 > 0 && gx2 < W) { if (this.stateT < 4) pill(x, (this.ghost.pro ? this.ghost.pro + "'s " + this.kind : this.ghost.crew ? 'Pace ' + this.kind : "Today's best") + ': beat it!', gx2, gy2 - 110, 26, INK, 'rgba(238,243,251,0.95)'); else text(x, this.ghost.pro || (this.ghost.crew ? 'pace' : 'best'), gx2, gy2 - 80, 24, '#ffffff', 'center', '700'); }
     }
     // the glider (pulled back on the slingshot while aiming)
     var halfH = this.body ? this.body.outline.reduce(function (m, l) { return l.reduce(function (m2, q) { return Math.max(m2, Math.abs(q.y)); }, m); }, 0.1) : 0.3;
@@ -3900,8 +3915,10 @@ var qrcode = function() {
     if (f.bounces) line1 += ' · ' + f.bounces + (f.bounces === 1 ? ' BOING' : ' BOINGs');
     if (f.rings) line1 += ' · ' + f.rings + (f.rings === 1 ? ' gold ring' : ' gold rings');
     text(x, line1, b.x + b.w / 2, b.y + 548, 42, INK, 'center', '600', b.w - 80);
-    var line2 = '', g = this.ghost, who = g && g.crew ? 'the pace ' + this.kind : "today's best " + this.kind;
-    if (!g) line2 = 'First ' + this.kind + ' today. Yours is the one to beat!';
+    var line2 = '', g = this.ghost, who = g && g.pro ? g.pro + "'s " + this.kind : g && g.crew ? 'the pace ' + this.kind : "today's best " + this.kind;
+    if (this.proSaved) line2 = this.proSaved + "'s pro run is saved. Fans race it all day!";
+    if (this.proSaved) { /* keep the pro line */ }
+    else if (!g) line2 = 'First ' + this.kind + ' today. Yours is the one to beat!';
     else if (this.beat === 'faster') line2 = 'You beat ' + who + ' to Cloud 9 by ' + (g.time - f.time).toFixed(1) + ' s! Yours is now the run to beat.';
     else if (this.beat === 'slower') line2 = who.charAt(0).toUpperCase() + who.slice(1) + ' got to Cloud 9 ' + (f.time - g.time).toFixed(1) + ' s faster. So close!';
     else if (this.beat === 'farther' && f.finished) line2 = 'You made Cloud 9 in ' + f.time.toFixed(1) + ' s. ' + who.charAt(0).toUpperCase() + who.slice(1) + ' only reached Cloud ' + g.cloud + '!';

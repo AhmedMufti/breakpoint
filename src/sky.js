@@ -8,6 +8,7 @@
     try { s = JSON.parse(root.localStorage.getItem(KEY)); } catch (e) { s = null; }
     if (!s || s.day !== today()) s = { day: today(), flights: [], climb: 0, count: 0, best: 0, sunrise: false };
     if (!s.runs) s.runs = {};
+    if (!s.pros) s.pros = {};
     return s;
   }
   function save(s) { try { root.localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* private mode: sky lives in memory */ } }
@@ -27,7 +28,9 @@
     // the best run of each kind keeps its whole flight path, so the next fan races exactly what was flown
     var k = flight.kind || 'glider', old = s.runs && s.runs[k];
     if (!s.runs) s.runs = {};
-    if (flight.run && (!old || flight.distance > old.d || (flight.finished && old.fin && flight.time < old.time))) {
+    // a pro run recorded at the booth (staff key Shift+P): fans race it all day, whatever the distance
+    if (flight.run && flight.pro) { if (!s.pros) s.pros = {}; s.pros[k] = { o: s.flights[s.flights.length - 1].o, d: Math.round(flight.distance), c: flight.cloud, fin: !!flight.finished, time: Math.round(flight.time * 10) / 10, p: flight.run, fill: flight.fill || '', t: at, name: String(flight.pro).slice(0, 18) }; }
+    else if (flight.run && (!old || flight.distance > old.d || (flight.finished && old.fin && flight.time < old.time))) {
       s.runs[k] = { o: s.flights[s.flights.length - 1].o, d: Math.round(flight.distance), c: flight.cloud, fin: !!flight.finished, time: Math.round(flight.time * 10) / 10, p: flight.run, fill: flight.fill || '', t: at };
     }
     if (s.flights.length > MAX) s.flights.shift();

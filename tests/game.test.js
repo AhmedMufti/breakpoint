@@ -142,3 +142,18 @@ test('the best run replays its recorded path, and Fly it again relaunches the sa
   assert.ok(g.ghost && g.ghost.path === g.sky.runs[g.kind].p, 'races the best run');
   assert.deepStrictEqual(h.errors, []);
 });
+
+test('staff key Shift+P records a pro run that the next fan races by name', () => {
+  const h = load(); const g = h.game; g.closeGuide();
+  h.win.prompt = () => 'Booth Pro';
+  h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'P', shiftKey: true }));
+  assert.strictEqual(g.proNext, 'Booth Pro');
+  draw(h, oval(1400, 510, 300, 60)); g.launch();
+  for (let t = 0; t < 60000 && g.state !== 'land'; t += 16) h.step(16);
+  assert.strictEqual(g.sky.pros[g.kind].name, 'Booth Pro');
+  for (let t = 0; t < 1500; t += 16) h.step(16);
+  g.pointerDown({ x: 700, y: 920 });   // Fly it again: now racing the pro
+  for (let t = 0; t < 9000 && g.state !== 'fly'; t += 16) h.step(16);
+  assert.strictEqual(g.ghost.pro, 'Booth Pro');
+  assert.deepStrictEqual(h.errors, []);
+});
