@@ -3054,7 +3054,7 @@ var qrcode = function() {
       this.pull = { sx: p.x, sy: p.y, x: p.x, y: p.y };
     } else if (this.state === 'fly') {
       // a finger steers by its height while it's down; a mouse button is a hard dive (the mouse steers by moving)
-      if (this.touch) { this.steerY = p.y; this.fingerDown = true; } else this.steerY = p.y;
+      this.steerY = p.y; this.steerX = p.x; if (this.touch) this.fingerDown = true;
     } else if (this.state === 'land' && this.stateT > 1.2) {
       if (!this.justRose && inside(p, RETRY_BTN)) return this.flyAgain();
       if (inside(p, DRAW2_BTN) || this.stateT > 2) this.afterResult();
@@ -3065,7 +3065,7 @@ var qrcode = function() {
     }
   };
   G.pointerMove = function (p, type) {
-    if (this.state === 'fly' && !this.demo) { if (!this.touch || this.fingerDown) this.steerY = p.y; return; }
+    if (this.state === 'fly' && !this.demo) { if (!this.touch || this.fingerDown) { this.steerY = p.y; this.steerX = p.x; } return; }
     if (this.state === 'aim' && this.pull) {
       this.pull.x = p.x; this.pull.y = p.y;
       var k = this.power();
@@ -3594,6 +3594,7 @@ var qrcode = function() {
     var fx0 = bar.x + bar.w + 18; x.fillStyle = '#ffffff'; x.fillRect(fx0, bar.y - 26, 4, 56); x.fillStyle = GOLD; x.beginPath(); x.moveTo(fx0 + 4, bar.y - 26); x.lineTo(fx0 + 44, bar.y - 14); x.lineTo(fx0 + 4, bar.y - 2); x.fill();
     if (this.ghost) { var gk = Math.max(0, Math.min(1, (reading ? 0 : this.ghost.st.x) / end)); glider(x, this.ghost.body.outline, bar.x + bar.w * gk, bar.y + bar.h / 2, 0, 56, { fill: '#eef3fb', ink: '#7d8aa3', width: 3 }); }
     if (this.body) glider(x, this.body.outline, bar.x + bar.w * me, bar.y + bar.h / 2, 0, 64, { fill: this.fill || '#ffffff', width: 4 });
+    if (this.ghost && !reading && this.state === 'fly') { var gap = Math.round((st.x || 0) - this.ghost.st.x); text(x, (gap >= 0 ? 'ahead ' : 'behind ') + Math.abs(gap) + ' m', bar.x + bar.w + 110, bar.y + 62, 26, gap >= 0 ? '#7dffb0' : '#ffb38a', 'center', '700'); }
     var left = Math.max(0, A.P.maxTime - (st.t || 0));
     pill(x, left.toFixed(left < 10 ? 1 : 0) + ' s', bar.x + bar.w + 110, bar.y + 10, 30, left < 5 ? '#ffffff' : INK, left < 5 ? '#e0523f' : 'rgba(255,250,240,0.95)');
     card(x, { x: 40, y: 30, w: 440, h: 116 }, PAPER); text(x, 'CLOUD ' + A.cloudFor(st.x || 0), 66, 82, 60, BLUE, 'left', '700', 290); text(x, Math.round(st.x || 0) + ' m', 458, 84, 32, INK, 'right', '600');
@@ -3601,6 +3602,12 @@ var qrcode = function() {
   // the steering read-out on the drawing itself: an arrow off the nose toward the angle you're asking for
   G.steerMark = function (x, gx, gy, st, size) {
     var u = this.steerU(), A0 = A.P, want = u > 0 ? u * A0.climbMax : u * A0.maxDive;
+    if (this.steerY != null && this.steerX != null) {
+      var mx = this.steerX, my = this.steerY, col = u > 0.05 ? 'rgba(80,220,140,0.9)' : u < -0.05 ? 'rgba(255,160,80,0.9)' : 'rgba(255,255,255,0.8)';
+      x.save(); x.setLineDash([10, 12]); x.strokeStyle = col; x.lineWidth = 3; x.beginPath(); x.moveTo(gx, gy); x.lineTo(mx, my); x.stroke(); x.setLineDash([]);
+      x.lineWidth = 5; x.beginPath(); x.arc(mx, my, 22, 0, 6.29); x.stroke(); x.fillStyle = col; x.beginPath(); x.arc(mx, my, 7, 0, 6.29); x.fill();
+      text(x, u > 0.05 ? 'CLIMB' : u < -0.05 ? 'DIVE' : 'LEVEL', mx, my + 44, 22, '#ffffff', 'center', '700'); x.restore();
+    }
     if (Math.abs(u) <= 0.05 && this.stateT < 5) { x.save(); x.globalAlpha = 0.5 + 0.3 * Math.sin(this.t * 6); x.strokeStyle = '#ffffff'; x.lineWidth = 6; x.lineCap = 'round'; x.beginPath(); x.moveTo(gx + size * 0.62, gy); x.lineTo(gx + size * 0.62 + 80, gy); x.moveTo(gx + size * 0.62 + 60, gy - 16); x.lineTo(gx + size * 0.62 + 80, gy); x.lineTo(gx + size * 0.62 + 60, gy + 16); x.stroke(); x.restore(); }
     if (Math.abs(u) > 0.05) {
       var r0 = size * 0.62, r1 = r0 + 70 + Math.abs(u) * 60, ca = Math.cos(want), sa = Math.sin(want);
@@ -3742,7 +3749,7 @@ var qrcode = function() {
       var gst = this.ghost.st, gx2 = sx(gst.x), gy2 = sy(gst.y);
       x.save(); x.globalAlpha = 0.72; glider(x, this.ghost.body.outline, gx2, gy2, clampAng(gst.a), GLIDER_SCALE * px * 0.85, { fill: '#eef3fb', ink: '#3d4b68', face: true }); x.restore();
       var apart = Math.hypot(gx2 - sx(st.x), gy2 - sy(st.y)) > 260;
-      if (!this.fx.passedGhost && apart && !this.banner && gx2 > 0 && gx2 < W) { if (this.stateT < 4) pill(x, (this.ghost.pro ? this.ghost.pro + "'s " + this.kind : this.ghost.crew ? 'Pace ' + this.kind : "Today's best") + ': beat it!', gx2, gy2 - 110, 26, INK, 'rgba(238,243,251,0.95)'); else text(x, this.ghost.pro || (this.ghost.crew ? 'pace' : 'best'), gx2, gy2 - 80, 24, '#ffffff', 'center', '700'); }
+      if (!this.fx.passedGhost && apart && !this.banner && gx2 > 0 && gx2 < W) { if (this.stateT < 4) pill(x, (this.ghost.pro ? this.ghost.pro + "'s " + this.kind : this.ghost.crew ? 'Pace ' + this.kind : "Today's best") + ': beat it!', gx2, gy2 - 110, 26, INK, 'rgba(238,243,251,0.95)'); else if (gy2 > 240) text(x, this.ghost.pro || (this.ghost.crew ? 'pace' : 'best'), gx2, gy2 - 80, 24, '#ffffff', 'center', '700'); }
     }
     // the glider (pulled back on the slingshot while aiming)
     var halfH = this.body ? this.body.outline.reduce(function (m, l) { return l.reduce(function (m2, q) { return Math.max(m2, Math.abs(q.y)); }, m); }, 0.1) : 0.3;
@@ -3783,10 +3790,8 @@ var qrcode = function() {
       var air = self.flight && (self.flight.end === 'time' || self.flight.end === 'finish');
       var ly = Math.min(air ? sy(self.landAt.y) : 1e9, sy(0) - 95 - size * Math.max(0.2, halfH) * 0.9);
       x.save(); x.translate(gsx, ly); x.rotate(air ? 0 : 0.25);
-      glider(x, self.body.outline, 0, 0, 0, size, { fill: self.fill });
+      glider(x, self.body.outline, 0, 0, 0, size, { fill: self.fill, face: true, look: 1 });
       x.restore();
-      var er = Math.max(10, size * 0.08);
-      [-1, 1].forEach(function (e) { var ex = gsx + e * er * 1.3 - size * 0.12, ey = ly - size * 0.28; x.fillStyle = '#fff'; x.beginPath(); x.arc(ex, ey, er, 0, 6.29); x.fill(); x.strokeStyle = INK; x.lineWidth = 3; x.stroke(); var an = self.t * 14 * e; x.fillStyle = INK; x.beginPath(); x.arc(ex + Math.cos(an) * er * 0.45, ey + Math.sin(an) * er * 0.45, er * 0.45, 0, 6.29); x.fill(); });
     };
     var drawFlying = function () {
       x.save(); x.translate(gsx, gsy); x.scale(sqx, sqy);
