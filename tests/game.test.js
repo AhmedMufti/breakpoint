@@ -44,7 +44,7 @@ test('an idle pad replays a fan glider, and a tap goes back to drawing', () => {
   const pts = []; for (let i = 0; i <= 30; i++) { const a = i / 30 * 6.28; pts.push({ x: Math.cos(a) * 200, y: Math.sin(a) * 70 }); }
   const b = aero.makeBody([pts]);
   h.win.DTF.sky.add(g.sky, { outline: b.outline, cloud: 5, distance: 120 });
-  for (let t = 0; t < 20000 && !g.demo; t += 16) h.step(16);
+  for (let t = 0; t < 40000 && !g.demo; t += 16) h.step(16);   // the first-play guide waits 25 s, then the replay starts
   assert.ok(g.demo, 'demo started'); assert.strictEqual(g.state, 'fly');
   const count = g.sky.count;
   g.pointerDown({ x: 960, y: 540 });
@@ -94,5 +94,25 @@ test('staff key D toggles the booth stats panel without errors', () => {
   assert.ok(st.gliders + st.bouncers <= g.sky.flights.length);
   h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'D' }));
   assert.strictEqual(g.showStats, false);
+  assert.deepStrictEqual(h.errors, []);
+});
+
+test('first play shows the how-to guide; a press on the paper closes it and starts drawing', () => {
+  const h = load(); const g = h.game;
+  assert.strictEqual(g.guide, true);
+  draw(h, oval(1400, 510, 250, 120));
+  assert.strictEqual(g.guide, false);
+  assert.ok(g.hasInk());
+  assert.match(g.say('hold'), /mouse/);
+  g.touch = true; assert.match(g.say('hold'), /Touch/);
+  assert.deepStrictEqual(h.errors, []);
+});
+
+test('staff key Shift+C clears today\'s whole sky', () => {
+  const h = load(); const g = h.game;
+  h.win.DTF.sky.add(g.sky, { outline: [[{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0.5, y: 0.3 }]], cloud: 4, distance: 90 });
+  assert.ok(g.sky.count >= 1);
+  h.win.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'C', shiftKey: true }));
+  assert.strictEqual(g.sky.count, 0); assert.strictEqual(g.sky.flights.length, 0);
   assert.deepStrictEqual(h.errors, []);
 });
