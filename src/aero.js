@@ -30,12 +30,15 @@
     kT: 0.012,            // skin friction per m of plate
     trim: 0.12,           // rad: assisted cruise angle of attack
     trimHold: -0.14,      // rad: holding tucks the nose down into a dive (builds speed)
-    ringBoost: 1.5,      // speed multiplier when you fly through a gold ring
+    pitchUp: 0.3,         // rad: most extra angle of attack steering can ask for (past the stall if you overdo it)
+    climbMax: 0.5,        // rad: steepest climb the pointer can ask for
+    steerGain: 2.5,       // how hard the nose works to reach the asked-for angle
+    ringBoost: 1.8,       // speed multiplier when you fly through a gold ring (steer into them: the main skill)
     ringKick: 0.55,        // rad: how far a ring turns you upward
     maxSpeed: 32,
     tuck: 0.5,
     maxDive: 0.7,         // rad
-    magnet: 16,           // m: how far ahead a ring starts pulling you in
+    magnet: 12,           // m: how far ahead a ring starts pulling you in (short: you have to steer for it)
     assist: 30,           // assist stiffness
     damp: 7,              // angular damping
     maxSpin: 7,           // rad/s cap
@@ -304,12 +307,20 @@
     var seed = opts.seed || 1, record = opts.record !== false, noRings = !!opts.noRings, slope = body.glideSlope;
     var power = opts.launch == null ? 1 : Math.max(0, Math.min(1, opts.launch));
     var v0 = P.launchMin + (P.launchSpeed - P.launchMin) * power;
-    var st = { x: 0, y: P.cliffHeight, vx: v0, vy: 0.5 + 2 * power, a: 0, w: 0, t: 0, rings: 0, bounces: 0 };
+    var st = { x: 0, y: P.cliffHeight, vx: v0, vy: 0.5 + 2 * power, a: 0, w: 0, t: 0, rings: 0, bounces: 0, stallT: 0, saves: opts.save ? 1 : 0, end: '' };
+    var FINISH = LAYERS[LAYERS.length - 1];
     var used = {}, events = [];
     var f = {}, path = [], spinHits = 0, n = 0, steps = Math.round(P.maxTime / P.dt), holds = [];
     var fl = { st: st, done: false, path: path, holds: holds, events: events };
-    fl.step = function (holding) {
+    // input: true/false (hold = dive) or a steer value from -1 (nose down, dive) to +1 (nose up, climb)
+    fl.step = function (input) {
       if (fl.done) return st;
+      var u = input === true ? -1 : typeof input === 'number' ? Math.max(-1, Math.min(1, input)) : 0;
+      var holding = u <= -0.5;
+      st.u = u;
+      // how long the nose has been held past the stall lately (the 'why did I fall' read)
+      var aoa = Math.abs(wrap(st.a - Math.atan2(st.vy - up, ax)));
+      st.stallT = aoa > P.stall + 0.03 ? st.stallT + P.dt : Math.max(0, st.stallT - P.dt * 0.5);
       var up = thermalAt(st.x, st.y, seed);
       var ax = st.vx - P.breeze;
       aero(body, st.a, ax, st.vy - up, st.w, f);
@@ -322,8 +333,13 @@
       // aim by the path over the ground when the breeze is faster than you, so a slow drawing never noses round backwards
       var gam = ax > 1 ? Math.atan2(st.vy - up, ax) : Math.atan2(st.vy, Math.max(1, st.vx));
       // a dive steepens to about 40 degrees and holds there, so a held finger never means a vertical crash
-      var diving = holding && gam > -P.maxDive;
-      var target = gam + (diving ? P.trimHold : holding ? 0 : P.trim);
+      var off;
+      if (typeof input === 'number' && u !== 0) {
+        // steering: the pointer asks for a climb or dive angle; the nose turns to fly it (overdo a climb and you stall)
+        var want = u > 0 ? u * P.climbMax : u * P.maxDive;
+        off = P.trim + Math.min(1, Math.abs(u) * 2) * Math.max(-0.4, Math.min(P.pitchUp, P.steerGain * (want - gam)));
+      } else off = holding ? (gam > -P.maxDive ? P.trimHold : 0) : P.trim;
+      var target = gam + off;
       var err = wrap(target - st.a);
       // the drawing's own twist gives it personality (a wobble), but never more than the assist can hold
       var wob = Math.max(-P.maxWobble, Math.min(P.maxWobble, f.tq / body.inertia));
@@ -363,11 +379,18 @@
           events.push({ t: st.t, type: 'bounce', x: st.x, y: 0, speed: upv, combo: st.combo });
         }
       }
-      if (st.y <= 0 || n >= steps) fl.done = true;
+      // a first flight gets one free bounce off the clouds, so nobody's first go ends in a few seconds
+      if (st.y <= 0 && st.saves > 0 && st.t > 0.5) {
+        st.saves--; st.y = 0.01; st.vy = 9; st.vx = Math.max(st.vx, 11); st.a = 0.3; st.w = 0;
+        events.push({ t: st.t, type: 'save', x: st.x, y: 0 });
+      }
+      if (st.x >= FINISH) { st.end = 'finish'; fl.done = true; }
+      else if (st.y <= 0) { st.end = st.stallT > 0.6 ? 'stall' : holding ? 'dive' : 'ground'; fl.done = true; }
+      else if (n >= steps) { st.end = 'time'; fl.done = true; }
       return st;
     };
     fl.result = function () {
-      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, holds: holds.slice(), rings: st.rings, bounces: st.bounces };
+      return { distance: Math.max(0, st.x), time: st.t, path: path, cloud: cloudFor(st.x), spinHits: spinHits, tumble: st.t <= 1.2, landed: st.y <= 0, end: st.end, finished: st.end === 'finish', holds: holds.slice(), rings: st.rings, bounces: st.bounces };
     };
     return fl;
   }
@@ -382,7 +405,7 @@
   }
 
   // Sky layers: Cloud 1 at the cliff, Cloud 9 far away. Tuned with the flight lab.
-  var LAYERS = [0, 22, 40, 80, 125, 185, 260, 330, 400]; // distance in m where Cloud n starts (n = index+1)
+  var LAYERS = [0, 22, 40, 80, 125, 180, 240, 300, 350]; // distance in m where Cloud n starts (n = index+1)
   function cloudFor(d) {
     var n = 1;
     for (var i = 0; i < LAYERS.length; i++) if (d >= LAYERS[i]) n = i + 1;
