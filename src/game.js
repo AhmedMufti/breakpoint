@@ -363,7 +363,10 @@
     if (this.banner) { this.banner.t += dt; if (this.banner.t > 0.7) this.banner = null; }
     if (fx && fx.sun > 0) fx.sun += dt;
     // one callout at a time, and none while a CLOUD banner is up: words never pile on words
-    if (this.pops.length > 2) this.pops = this.pops.slice(-2);
+    while (this.pops.length > 2) {   // drop the oldest small callout first, so a big one (YOU PASSED, PERFECT BOING x2) always shows
+      var di = -1; for (var pk = 0; pk < this.pops.length; pk++) if (this.pops[pk].small) { di = pk; break; }
+      this.pops.splice(di >= 0 ? di : 0, 1);
+    }
     if (this.pops.length && !this.banner) this.pops[0].t += dt;
     if (this.pops.length && this.pops[0].t >= 1.0) this.pops.shift();
     if (this.state === 'land' && this.stateT > 14) this.afterResult();
