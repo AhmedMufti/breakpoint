@@ -26,7 +26,7 @@ function label(name, text, color) {
 }
 function sideBySide() {
   const lg = label('lab-g', 'GLIDER', '#1f8f50'), lb = label('lab-b', 'BOUNCER', '#7b35d6');
-  ff(['-ss', '6', '-t', '16', '-i', path.join(dir, 'glider.mp4'), '-ss', '6', '-t', '16', '-i', path.join(dir, 'bouncer.mp4'), '-i', lg, '-i', lb,
+  ff(['-ss', '7', '-t', '11', '-i', path.join(dir, 'glider.mp4'), '-ss', '7', '-t', '11', '-i', path.join(dir, 'bouncer.mp4'), '-i', lg, '-i', lb,
     '-filter_complex', '[0]scale=960:540[a];[1]scale=960:540[b];[a][2]overlay=0:0[a2];[b][3]overlay=0:0[b2];[a2][b2]hstack,pad=1920:1080:0:270:color=0x13306b,fps=30,format=yuv420p',
     '-c:v', 'libx264', '-crf', '20', path.join(dir, 'side.mp4')]);
   return 'side.mp4';
@@ -40,16 +40,17 @@ function slot(file, name, big, small, sec) {
 }
 const parts = [
   card('c1', 'Draw anything.', 'It flies the way its shape says.', 2.2), 'bouncer.mp4',
-  card('c2', 'Slim ones glide. Round ones bounce.', 'same sky, two ways to reach Cloud 9', 2.4), sideBySide(),
-  card('c3', 'A glider, start to finish', 'draw, read, slingshot, swoop, Cloud 9', 2.0), 'glider.mp4'
+  card('c2', 'Slim ones glide. Round ones bounce.', 'big, small, spiky or with a tail: each flies its own way', 2.6), sideBySide(),
+  card('c3', 'Steer it: race to Cloud 9', 'mouse above it climbs, below it dives, 25 seconds on the clock', 2.4), 'glider.mp4',
+  card('c4', "Race today's best, or a Cloud9 pro", 'staff save a player\'s run with Shift+P; pass it and yours is next', 2.6), 'board.mp4'
 ];
-if (postcard) parts.push(card('c4', 'Take your drawing home', 'scan the QR: no app, no account, no server', 2.0), still('pc', postcard, 3));
+if (postcard) parts.push(card('c5', 'Take your drawing home', 'scan the QR: no app, no account, no server', 2.0), still('pc', postcard, 3));
 parts.push(
-  card('c5', 'Updated in WebStorm', 'two staff features, 13 tests, flight lab, commit and push', 2.2),
+  card('c6', 'Built in WebStorm', 'staff features, 19 tests, flight lab, commit and push', 2.2),
   slot('webstorm-recording.mp4', 'slot-webstorm', '[ WEBSTORM: 30 s ]', 'staff keys added, tests, flight lab, commit and push', 30),
   'flight-lab.mp4',
-  card('c6', 'Together to the sunrise', "every flight fills the booth's bar", 2.0), 'sunrise.mp4',
-  card('c7', 'Drawn to Fly', 'a booth game for Cloud9 fans', 3));
+  card('c7', 'Together to the sunrise', "every flight fills the booth's bar", 2.0), 'sunrise.mp4',
+  card('c8', 'Drawn to Fly', 'a booth game for Cloud9 fans', 3));
 const list = path.join(dir, 'list.txt'); fs.writeFileSync(list, parts.map(p => "file '" + path.join(dir, p) + "'").join('\n'));
 ff(['-f', 'concat', '-safe', '0', '-i', list, '-vf', 'fps=30,format=yuv420p', '-c:v', 'libx264', '-crf', '20', path.join(dir, 'drawn-to-fly-final.mp4')]);
 console.log('wrote', path.join(dir, 'drawn-to-fly-final.mp4'));

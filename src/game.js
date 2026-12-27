@@ -788,7 +788,7 @@
     // the glider (pulled back on the slingshot while aiming)
     var halfH = this.body ? this.body.outline.reduce(function (m, l) { return l.reduce(function (m2, q) { return Math.max(m2, Math.abs(q.y)); }, m); }, 0.1) : 0.3;
     var gsx = sx(st.x), gsy = this.state === 'fly' || this.state === 'land' ? Math.min(sy(st.y), sy(0) - 105 - GLIDER_SCALE * px * Math.max(0.2, halfH)) : sy(st.y), ang = st.a || 0, size = GLIDER_SCALE * px;
-    if (this.state === 'fly') { this.gsy = gsy; if (!this.demo) this.steerMark(x, gsx, gsy, st, size); }
+    if (this.state === 'fly') { this.gsy = gsy; this.gsx = gsx; if (!this.demo) this.steerMark(x, gsx, gsy, st, size); }
     if (reading) size *= Math.min(1, 0.6 + this.stateT);
     var sqx = 1, sqy = 1;
     if (this.state === 'aim') {

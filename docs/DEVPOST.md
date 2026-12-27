@@ -5,7 +5,7 @@
 **Name:** Drawn to Fly
 **Tagline:** Draw anything, then steer it in a 25-second race to Cloud 9 against today's best drawing.
 **Category:** Event Mini Game
-**Demo:** https://ahmedmufti.github.io/breakpoint/  **Repo:** https://github.com/AhmedMufti/breakpoint  **Video:** https://youtu.be/XKqQW4HYQk8  **Bonus write-up:** https://github.com/AhmedMufti/breakpoint/blob/main/docs/AI_WORKFLOW.md
+**Demo:** https://ahmedmufti.github.io/breakpoint/  **Repo:** https://github.com/AhmedMufti/breakpoint  **Video:** https://youtu.be/FY3wX2ug4EY  **Bonus write-up:** https://github.com/AhmedMufti/breakpoint/blob/main/docs/AI_WORKFLOW.md
 
 ## Inspiration
 Booth games are usually aim trainers: the crowd watches someone's reflexes for 60 seconds and walks on. We wanted a game where anyone, a kid, a parent, a pro, makes something of their own in five seconds, and the whole booth ends the day with a shared moment. Drawing is the one skill everyone has. And Cloud9's name gave us the goal: reach Cloud 9.
